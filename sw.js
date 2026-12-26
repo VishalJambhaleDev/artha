@@ -1,6 +1,6 @@
 'use strict';
 /* CashBook service worker — caches the app shell so it opens without a network. */
-const CACHE = 'cashbook-v1.0.3';
+const CACHE = 'cashbook-v1.0.4';
 const ASSETS = [
   './',
   './index.html',
