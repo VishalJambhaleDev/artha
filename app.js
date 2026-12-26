@@ -476,6 +476,11 @@
     };
   }
 
+  const BOOK_IDS = ['common', 'u1', 'u2'];
+  const USER_IDS = ['u1', 'u2'];
+  const TX_STATUSES = ['active', 'pending', 'rejected'];
+  const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
+
   function normalizeState(raw) {
     if (!raw || typeof raw !== 'object') return null;
     if (!Array.isArray(raw.accounts) || !Array.isArray(raw.transactions) || !Array.isArray(raw.categories)) return null;
@@ -488,7 +493,9 @@
       const name = String(c.name || '').trim();
       if (!id || !name || categories.some((x) => x.id === id)) return;
       const color = /^#[0-9a-fA-F]{6}$/.test(String(c.color || '')) ? c.color : '#74827C';
-      categories.push({ id, name: name.slice(0, 40), kind, icon: ICON_PATHS[c.icon] ? c.icon : (kind === 'income' ? 'coins' : 'tag'), color });
+      categories.push({ id, name: name.slice(0, 40), kind, icon: ICON_PATHS[c.icon] ? c.icon : (kind === 'income' ? 'coins' : 'tag'), color,
+        parentId: c.parentId ? String(c.parentId) : null, archived: c.archived === true,
+        ownerId: pick(c.ownerId, USER_IDS, 'u1'), shared: c.shared !== false });
     });
     DEFAULT_CATEGORIES.forEach((dc) => {
       if (!categories.some((c) => c.id === dc.id)) categories.push({ ...dc });
@@ -532,7 +539,9 @@
       }
       seenTx.add(id);
       const created = t.createdAt && !Number.isNaN(Date.parse(t.createdAt)) ? new Date(t.createdAt).toISOString() : `${date}T12:00:00.000Z`;
-      transactions.push({ id, type, amount, accountId, toAccountId, categoryId, date, note: String(t.note || '').trim().slice(0, 80), createdAt: created });
+      transactions.push({ id, type, amount, accountId, toAccountId, categoryId, date, note: String(t.note || '').trim().slice(0, 80), createdAt: created,
+        bookId: pick(t.bookId, BOOK_IDS, 'u1'), createdBy: pick(t.createdBy, USER_IDS, 'u1'),
+        status: pick(t.status, TX_STATUSES, 'active') });
     });
 
     const budgets = [];
