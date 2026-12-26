@@ -1,6 +1,6 @@
 'use strict';
 /* CashBook service worker — caches the app shell so it opens without a network. */
-const CACHE = 'cashbook-v1.0.2';
+const CACHE = 'cashbook-v1.0.3';
 const ASSETS = [
   './',
   './index.html',
@@ -18,7 +18,7 @@ const ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(ASSETS))
+      .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -34,34 +34,23 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (new URL(request.url).origin !== self.location.origin) return;
 
-  // App shell: network first when online so updates show up, cache as offline fallback.
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put('./index.html', copy)).catch(() => {});
-          return response;
-        })
-        .catch(() => caches.match('./index.html').then((cached) => cached || caches.match('./')))
-    );
-    return;
-  }
-
-  // Static assets: cache first, then network (and remember what we fetch).
+  // Network first so a new deploy is never mixed with old files; cache is the offline fallback.
+  // Only successful responses are cached.
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response && response.ok) {
+    fetch(request.url, { cache: 'no-cache' })
+      .then((response) => {
+        if (response.ok) {
           const copy = response.clone();
           caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
         }
         return response;
-      });
-    })
+      })
+      .catch(async () => {
+        const cached = await caches.match(request, { ignoreSearch: true });
+        if (cached) return cached;
+        return request.mode === 'navigate' ? caches.match('./index.html') : Response.error();
+      })
   );
 });
