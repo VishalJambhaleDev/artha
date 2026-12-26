@@ -129,6 +129,8 @@
     ['bills', 260], ['health', 130], ['entertainment', 100], ['subscriptions', 70]
   ];
 
+  const BOOK_NAMES = { common: 'Common Book', u1: 'My Book', u2: 'Partner Book', demo: 'Unassigned demo' };
+  const USER_NAMES = { u1: 'Person 1', u2: 'Person 2' };
   const BOOK_IDS = ['common', 'u1', 'u2'];
   const USER_IDS = ['u1', 'u2'];
   const TX_STATUSES = ['active', 'pending', 'rejected'];
@@ -611,7 +613,9 @@
     const currency = CURRENCY_CODES.has(raw.currency) ? raw.currency : 'USD';
     const theme = raw.settings && THEMES.includes(raw.settings.theme) ? raw.settings.theme : 'light';
     const name = String((raw.profile && raw.profile.name) || '').trim().slice(0, 40) || 'Alex Morgan';
-    return { version: 1, schema: 2, profile: { name }, currency, settings: { theme }, accounts, categories, labels, budgets, transactions };
+    const activeUser = pick(raw.activeUser, USER_IDS, 'u1');
+    const activeBook = pick(raw.activeBook, ['common', activeUser, 'demo'], null);
+    return { version: 1, schema: 2, activeUser, activeBook, profile: { name }, currency, settings: { theme }, accounts, categories, labels, budgets, transactions };
   }
 
   function loadState() {
@@ -644,8 +648,8 @@
 
   function accountBalances() {
     const map = {};
-    state.accounts.forEach((a) => { map[a.id] = Number(a.initialBalance) || 0; });
-    state.transactions.forEach((tx) => {
+    state.accounts.forEach((a) => { map[a.id] = openingOf(a); });
+    visibleTx().forEach((tx) => {
       const amount = Number(tx.amount) || 0;
       if (tx.type === 'transfer') {
         if (map[tx.accountId] !== undefined) map[tx.accountId] -= amount;
@@ -673,7 +677,7 @@
     return { income: roundMoney(income), expense: roundMoney(expense), net: roundMoney(income - expense), count };
   }
   function monthTransferCount(mk) {
-    return state.transactions.reduce((n, tx) => n + (tx.type === 'transfer' && tx.date.startsWith(mk) ? 1 : 0), 0);
+    return visibleTx().reduce((n, tx) => n + (tx.type === 'transfer' && tx.date.startsWith(mk) ? 1 : 0), 0);
   }
   function sortTransactions(list) {
     return list.slice().sort((a, b) => {
@@ -682,7 +686,7 @@
     });
   }
   function monthTransactions(mk) {
-    return sortTransactions(state.transactions.filter((tx) => tx.date.startsWith(mk)));
+    return sortTransactions(visibleTx().filter((tx) => tx.date.startsWith(mk)));
   }
   function monthExpenses(mk) {
     return monthTransactions(mk).filter((tx) => tx.type === 'expense');
@@ -690,7 +694,7 @@
   function expenseByCategory(mk) {
     const groups = new Map();
     let total = 0;
-    state.transactions.forEach((tx) => {
+    visibleTx().forEach((tx) => {
       if (tx.type !== 'expense' || !tx.date.startsWith(mk)) return;
       const cat = categoryFor(tx);
       total += tx.amount;
@@ -704,10 +708,10 @@
   }
   function budgetStatuses(mk) {
     const spentByCat = {};
-    state.transactions.forEach((tx) => {
+    visibleTx().forEach((tx) => {
       if (tx.type === 'expense' && tx.date.startsWith(mk)) spentByCat[tx.categoryId] = (spentByCat[tx.categoryId] || 0) + tx.amount;
     });
-    return state.budgets.map((b) => {
+    return state.budgets.filter((b) => { const c = findCategory(b.categoryId); return !c || isVisible(c); }).map((b) => {
       const category = findCategory(b.categoryId) || FALLBACK_EXPENSE_CAT;
       const limit = Number(b.limit) || 0;
       const spent = roundMoney(spentByCat[b.categoryId] || 0);
@@ -737,12 +741,12 @@
     return lastSixMonths(mk).map((m) => ({ key: m, ...monthTotals(m) }));
   }
   function totalInitialBalance() {
-    return sum(state.accounts.map((a) => Number(a.initialBalance) || 0));
+    return sum(state.accounts.map((a) => openingOf(a)));
   }
   function balanceAtMonthEnd(mk) {
     const cutoff = `${mk}-${pad2(daysInMonth(mk))}`;
     let balance = totalInitialBalance();
-    state.transactions.forEach((tx) => {
+    visibleTx().forEach((tx) => {
       if (tx.date > cutoff) return;
       if (tx.type === 'income') balance += tx.amount;
       else if (tx.type === 'expense') balance -= tx.amount;
@@ -785,6 +789,9 @@
   }
 
   function renderRoute() {
+    return routeHtml().replace(/<div class="page[^"]*">/, (open) => open + bookBarHtml());
+  }
+  function routeHtml() {
     switch (ui.route) {
       case 'transactions': return renderTransactionsPage();
       case 'budgets': return renderBudgetsPage();
@@ -1537,8 +1544,100 @@
     return items.slice(0, 5);
   }
 
+  /* ---------- Books and users (one device, so this separates views but is not security) ---------- */
+  function hasUnassigned() { return state.transactions.some((t) => !t.bookId); }
+  function booksForUser() { return ['common', state.activeUser, ...(hasUnassigned() ? ['demo'] : [])]; }
+  function currentBook() {
+    const books = booksForUser();
+    return books.includes(state.activeBook) ? state.activeBook : (hasUnassigned() ? 'demo' : state.activeUser);
+  }
+  function visibleTx() { const book = currentBook(); return state.transactions.filter((t) => (t.bookId || 'demo') === book); }
+  function openingOf(account) { return currentBook() === (hasUnassigned() ? 'demo' : 'common') ? Number(account.initialBalance) || 0 : 0; }
+  function isVisible(item) { return item.scope === 'shared' || !item.ownerId || item.ownerId === state.activeUser; }
+  function bookBarHtml() {
+    const items = (ids, names) => ids.map((id) => ({ id, name: names[id] }));
+    return `<div class="form-grid" style="margin-bottom:16px">
+      <label class="field"><span class="field-label">Person</span><span class="select-wrap"><select class="select" id="user-switch">${optionsHtml(items(USER_IDS, USER_NAMES), state.activeUser)}</select>${icon('chevronDown')}</span></label>
+      <label class="field"><span class="field-label">Book</span><span class="select-wrap"><select class="select" id="book-switch">${optionsHtml(items(booksForUser(), BOOK_NAMES), currentBook())}</select>${icon('chevronDown')}</span></label>
+    </div>`;
+  }
+  // The book an entry form starts on: the entry's own, else the one on screen.
+  function formBook(tx) {
+    if (tx) return tx.bookId || '';
+    return currentBook() === 'demo' ? state.activeUser : currentBook();
+  }
+  function bookFieldHtml(tx) {
+    const ids = ['common', state.activeUser, ...(tx && !tx.bookId ? [''] : [])];
+    return fieldHtml('Book', selectHtml('bookId', ids.map((id) => ({ id, name: BOOK_NAMES[id || 'demo'] })), formBook(tx)));
+  }
+  // Items offered in a form: the Common Book takes shared items only. An entry keeps what it already has.
+  function usable(item, book, keep) {
+    const kept = keep && (keep.bookId || '') === book && [keep.categoryId, keep.paymentModeId, keep.partyId, ...(keep.tagIds || []), ...Object.keys(keep.custom || {})].includes(item.id);
+    return kept || (isVisible(item) && (book !== 'common' || item.scope === 'shared'));
+  }
+
+  function inlineHtml(kind, title) {
+    const parent = kind === 'category' ? '<select class="input" data-inline-parent aria-label="Parent category"></select>' : '';
+    return `<div><button type="button" class="btn btn-ghost btn-sm" data-action="inline-toggle">${icon('plus')} New ${title}</button>
+      <div class="hidden" data-inline="${kind}" style="display:grid;gap:8px">
+        <input class="input" data-inline-name maxlength="40" placeholder="Name" aria-label="New ${title} name" autocomplete="off">${parent}
+        <select class="input" data-inline-scope aria-label="Visibility"><option value="personal">Personal</option><option value="shared">Shared</option></select>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="inline-add">Add ${title}</button>
+      </div></div>`;
+  }
+  function toggleInline(button) {
+    const box = button.nextElementSibling;
+    const form = button.closest('form');
+    const book = form.querySelector('[name="bookId"]').value;
+    const opening = box.classList.toggle('hidden') === false;
+    box.style.display = opening ? 'grid' : 'none';
+    if (!opening) return;
+    const scope = box.querySelector('[data-inline-scope]');
+    scope.value = book === 'common' ? 'shared' : 'personal';
+    scope.disabled = book === 'common';
+    const parent = box.querySelector('[data-inline-parent]');
+    if (parent) parent.innerHTML = optionsHtml([{ id: '', name: 'No parent' }, ...categoriesOfKind(formType(form), book).filter((c) => !c.parentId).map((c) => ({ id: c.id, name: `Under ${c.name}` }))], '');
+    box.querySelector('[data-inline-name]').focus();
+  }
+  function formType(form) { const on = form.querySelector('.type-opt.active'); return on && on.dataset.type === 'income' ? 'income' : 'expense'; }
+  function addInline(button) {
+    const box = button.closest('[data-inline]');
+    const form = box.closest('form');
+    const kind = box.dataset.inline;
+    const input = box.querySelector('[data-inline-name]');
+    const name = input.value.trim().replace(/\s+/g, ' ');
+    if (!name) { showToast('Enter a name.', 'error'); input.focus(); return; }
+    const item = { id: uid(kind), name, kind, scope: box.querySelector('[data-inline-scope]').value, ownerId: state.activeUser };
+    if (kind === 'category') {
+      const type = formType(form);
+      Object.assign(item, { kind: type, icon: type === 'income' ? 'coins' : 'tag', color: '#2E8B68', parentId: box.querySelector('[data-inline-parent]').value || null });
+    }
+    const clash = labelsOf(kind).some((l) => l.name.toLowerCase() === name.toLowerCase() && l.kind === item.kind && (l.parentId || null) === (item.parentId || null));
+    if (clash) { showToast('That name already exists. Mark it Shared in Settings to use it in the Common Book.', 'error'); return; }
+    (kind === 'category' ? state.categories : state.labels).push(item);
+    saveState();
+    if (kind === 'tag') form.querySelector('[data-tags]').insertAdjacentHTML('beforeend', checkHtml('tagIds', item.id, true, name));
+    else {
+      const select = form.querySelector(`[name="${{ category: 'categoryId', mode: 'paymentModeId', party: 'partyId' }[kind]}"]`);
+      select.add(new Option(kind === 'category' ? categoryPath(item) : name, item.id, true, true));
+    }
+    input.value = '';
+    toggleInline(box.previousElementSibling);
+    showToast('Added.');
+  }
+  // Switching the book in a form changes which categories and labels are on offer.
+  function refreshBookFields(form) {
+    const id = form.querySelector('[name="id"]');
+    const existing = id && state.transactions.find((t) => t.id === id.value);
+    const fd = new FormData(form);
+    const book = String(fd.get('bookId') || '');
+    const category = form.querySelector('[name="categoryId"]');
+    if (category) category.innerHTML = categoryOptionsHtml(formType(form), category.value, book, existing);
+    form.querySelector('[data-labels]').innerHTML = labelInputsHtml(readLabelInputs(fd), book, existing);
+  }
+
   /* ---------- Labels: categories, tags, payment modes, parties, custom fields ---------- */
-  function labelsOf(kind) { return (kind === 'category' ? state.categories : state.labels.filter((l) => l.kind === kind)); }
+  function labelsOf(kind) { return (kind === 'category' ? state.categories : state.labels.filter((l) => l.kind === kind)).filter(isVisible); }
   function categoryPath(c) {
     const parent = c.parentId && findCategory(c.parentId);
     return parent ? `${parent.name} › ${c.name}` : c.name;
@@ -1559,18 +1658,18 @@
     return [...state.labels.filter((l) => ids.includes(l.id)).map((l) => l.name), ...Object.values(tx.custom || {}).filter((v) => typeof v === 'string')];
   }
 
-  function labelInputsHtml(tx) {
+  function labelInputsHtml(values, book, keep) {
     const none = { id: '', name: 'None' };
+    const offered = (kind) => state.labels.filter((l) => l.kind === kind && usable(l, book, keep));
+    const v = values || {};
     let html = '';
-    [['mode', 'paymentModeId', 'Payment mode'], ['party', 'partyId', 'Party']].forEach(([kind, key, title]) => {
-      const items = labelsOf(kind);
-      if (items.length) html += fieldHtml(title, selectHtml(key, [none, ...items], (tx && tx[key]) || ''));
+    [['mode', 'paymentModeId', 'Payment mode', 'payment mode'], ['party', 'partyId', 'Party', 'party']].forEach(([kind, key, title, noun]) => {
+      html += `<div class="field">${fieldHtml(title, selectHtml(key, [none, ...offered(kind)], v[key] || ''))}${inlineHtml(kind, noun)}</div>`;
     });
-    const tags = labelsOf('tag');
-    if (tags.length) html += `<div class="field"><span class="field-label">Tags</span><div>${tags.map((t) => checkHtml('tagIds', t.id, tx && (tx.tagIds || []).includes(t.id), t.name)).join('')}</div></div>`;
-    labelsOf('field').forEach((f) => {
+    html += `<div class="field"><span class="field-label">Tags</span><div data-tags>${offered('tag').map((t) => checkHtml('tagIds', t.id, (v.tagIds || []).includes(t.id), t.name)).join('')}</div>${inlineHtml('tag', 'tag')}</div>`;
+    offered('field').forEach((f) => {
       const name = `custom:${f.id}`;
-      const value = tx && tx.custom ? tx.custom[f.id] : undefined;
+      const value = v.custom ? v.custom[f.id] : undefined;
       if (f.fieldType === 'boolean') html += `<div class="field">${checkHtml(name, 'yes', value === true, f.name)}</div>`;
       else if (f.fieldType === 'select') html += fieldHtml(f.name, selectHtml(name, [none, ...f.options.map((o) => ({ id: o, name: o }))], value || ''));
       else html += fieldHtml(f.name, `<input class="input" name="${esc(name)}" type="${f.fieldType === 'number' ? 'number' : 'text'}" step="any" value="${esc(String(value === undefined ? '' : value))}">`);
@@ -1580,7 +1679,7 @@
 
   function readLabelInputs(fd) {
     const custom = {};
-    labelsOf('field').forEach((f) => {
+    state.labels.filter((l) => l.kind === 'field').forEach((f) => {
       const raw = String(fd.get(`custom:${f.id}`) || '').trim();
       if (raw) custom[f.id] = f.fieldType === 'number' ? Number(raw) : f.fieldType === 'boolean' ? true : raw;
     });
@@ -1611,7 +1710,7 @@
     let extra = '';
     if (tab === 'category') {
       const hasChildren = item && state.categories.some((c) => c.parentId === item.id);
-      const parents = state.categories.filter((c) => !c.parentId && (!item || (c.id !== item.id && c.kind === item.kind)));
+      const parents = labelsOf('category').filter((c) => !c.parentId && (!item || (c.id !== item.id && c.kind === item.kind)));
       if (!item) extra += fieldHtml('Type', selectHtml('kind', [{ id: 'expense', name: 'Expense' }, { id: 'income', name: 'Income' }], 'expense'));
       if (!hasChildren) extra += fieldHtml('Parent category', selectHtml('parentId', [{ id: '', name: 'None' }, ...parents.map((c) => ({ id: c.id, name: item ? c.name : `${c.name} (${c.kind})` }))], (item && item.parentId) || ''));
       extra += fieldHtml('Color', `<input class="input" type="color" name="color" value="${esc(item ? item.color : '#2E8B68')}">`);
@@ -1640,7 +1739,7 @@
     const item = labelsOf(tab).find((l) => l.id === String(fd.get('id') || ''));
     const name = String(fd.get('name') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
     if (!name) { showToast('Enter a name.', 'error'); focusField(form, 'name'); return; }
-    const next = item ? { ...item } : { id: uid(tab), ownerId: null };
+    const next = item ? { ...item } : { id: uid(tab), ownerId: state.activeUser };
     Object.assign(next, { name, scope: String(fd.get('scope')) });
     if (tab === 'category') {
       if (!item) Object.assign(next, { kind: String(fd.get('kind')), icon: fd.get('kind') === 'income' ? 'coins' : 'tag' });
@@ -1704,7 +1803,7 @@
     const theme = (state.settings && state.settings.theme) || 'light';
     const themeOption = (value, label, icn) => `<label class="theme-option"><input type="radio" name="theme" value="${value}"${theme === value ? ' checked' : ''}><span class="theme-card">${icon(icn)}<span>${label}</span></span></label>`;
     const currencyOptions = CURRENCIES.map((c) => `<option value="${c.code}"${c.code === currency ? ' selected' : ''}>${c.code} — ${esc(c.name)}</option>`).join('');
-    const sorted = sortTransactions(state.transactions);
+    const sorted = sortTransactions(visibleTx());
     const newest = sorted[0];
     const oldest = sorted[sorted.length - 1];
     const range = newest ? `${shortDateLabel(oldest.date)} – ${shortDateLabel(newest.date)}` : 'No transactions yet';
@@ -1795,7 +1894,7 @@
         <div class="data-list">
           <div class="data-row">
             <span class="data-icon">${icon('receipt')}</span>
-            <div class="data-copy"><strong>${plural(state.transactions.length, 'transaction')}</strong><p>${esc(range)}</p></div>
+            <div class="data-copy"><strong>${plural(visibleTx().length, 'transaction')}</strong><p>${esc(range)}</p></div>
           </div>
           <div class="data-row">
             <span class="data-icon">${icon('wallet')}</span>
@@ -1895,9 +1994,9 @@
       </div>`;
   }
 
-  function categoriesOfKind(kind) { return state.categories.filter((c) => c.kind === kind); }
-  function categoryOptionsHtml(kind, selectedId) {
-    return optionsHtml([{ id: '', name: 'Uncategorized' }, ...categoriesOfKind(kind).map((c) => ({ id: c.id, name: categoryPath(c) }))], selectedId);
+  function categoriesOfKind(kind, book, keep) { return state.categories.filter((c) => c.kind === kind && (book === undefined ? isVisible(c) : usable(c, book, keep))); }
+  function categoryOptionsHtml(kind, selectedId, book, keep) {
+    return optionsHtml([{ id: '', name: 'Uncategorized' }, ...categoriesOfKind(kind, book, keep).map((c) => ({ id: c.id, name: categoryPath(c) }))], selectedId);
   }
   function accountOptionsHtml(selectedId) {
     return state.accounts.map((a) => `<option value="${esc(a.id)}"${a.id === selectedId ? ' selected' : ''}>${esc(a.name)}</option>`).join('');
@@ -1911,7 +2010,8 @@
     const type = existing ? existing.type : (['expense', 'income', 'transfer'].includes(opts.type) ? opts.type : 'expense');
     if (type === 'transfer' && state.accounts.length < 2) { showToast('Add a second account before making a transfer.', 'info'); return; }
     const kind = type === 'income' ? 'income' : 'expense';
-    const cats = categoriesOfKind(kind);
+    const book = formBook(existing);
+    const cats = categoriesOfKind(kind, book, existing);
     const categoryId = existing && existing.type !== 'transfer' ? existing.categoryId || '' : (cats[0] && cats[0].id) || '';
     const accountId = existing ? existing.accountId : state.accounts[0].id;
     const toId = existing && existing.toAccountId ? existing.toAccountId : ((state.accounts.find((a) => a.id !== accountId) || state.accounts[0]).id);
@@ -1934,10 +2034,12 @@
             <input id="tx-amount" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" value="${existing ? esc(String(existing.amount)) : ''}" required data-autofocus autocomplete="off">
           </label>
           <div class="form-grid">
-            <label class="field${type === 'transfer' ? ' hidden' : ''}" data-tx-field="category">
-              <span class="field-label">Category</span>
-              <span class="select-wrap"><select class="select" name="categoryId" id="tx-category"${type === 'transfer' ? ' disabled' : ''}>${categoryOptionsHtml(kind, categoryId)}</select>${icon('chevronDown')}</span>
-            </label>
+            <div class="field${type === 'transfer' ? ' hidden' : ''}" data-tx-field="category">
+              <label class="field"><span class="field-label">Category</span>
+              <span class="select-wrap"><select class="select" name="categoryId" id="tx-category"${type === 'transfer' ? ' disabled' : ''}>${categoryOptionsHtml(kind, categoryId, book, existing)}</select>${icon('chevronDown')}</span></label>
+              ${inlineHtml('category', 'category')}
+            </div>
+            ${bookFieldHtml(existing)}
             <label class="field">
               <span class="field-label" id="tx-account-label">${type === 'transfer' ? 'From account' : 'Account'}</span>
               <span class="select-wrap"><select class="select" name="accountId">${accountOptionsHtml(accountId)}</select>${icon('chevronDown')}</span>
@@ -1954,7 +2056,7 @@
               <span class="field-label">Note <small>Optional</small></span>
               <input class="input" name="note" type="text" maxlength="80" placeholder="${type === 'transfer' ? 'e.g. Monthly savings' : 'e.g. Whole Foods Market'}" value="${esc(note)}" autocomplete="off">
             </label>
-            ${labelInputsHtml(existing)}
+            <div data-labels style="display:contents">${labelInputsHtml(existing, book, existing)}</div>
           </div>
           <div class="modal-actions">
             ${existing ? `<button type="button" class="icon-btn danger" data-action="delete-tx" data-id="${esc(existing.id)}" aria-label="Delete transaction" title="Delete transaction">${icon('trash')}</button>` : ''}
@@ -1987,8 +2089,8 @@
       catField.classList.remove('hidden');
       catSelect.disabled = false;
       const previous = catSelect.value;
-      catSelect.innerHTML = categoryOptionsHtml(type, '');
-      const list = categoriesOfKind(type);
+      catSelect.innerHTML = categoryOptionsHtml(type, '', form.querySelector('[name="bookId"]').value);
+      const list = categoriesOfKind(type, form.querySelector('[name="bookId"]').value);
       catSelect.value = list.some((c) => c.id === previous) ? previous : (list[0] ? list[0].id : '');
     }
     const toField = form.querySelector('[data-tx-field="toAccount"]');
@@ -2011,7 +2113,7 @@
     const editing = opts.id ? state.budgets.find((b) => b.id === opts.id) : null;
     if (opts.id && !editing) { showToast('That budget could not be found.', 'error'); return; }
     const budgeted = new Set(state.budgets.map((b) => b.categoryId));
-    const available = state.categories.filter((c) => c.kind === 'expense' && (!budgeted.has(c.id) || (editing && c.id === editing.categoryId)));
+    const available = state.categories.filter((c) => c.kind === 'expense' && isVisible(c) && (!budgeted.has(c.id) || (editing && c.id === editing.categoryId)));
     if (!editing && !available.length) {
       showToast('Every expense category already has a budget. Edit an existing one to adjust its limit.', 'info');
       return;
@@ -2127,6 +2229,8 @@
               <span class="field-label">Note <small>Optional</small></span>
               <input class="input" name="note" type="text" maxlength="80" placeholder="e.g. Monthly savings" autocomplete="off">
             </label>
+            ${bookFieldHtml(null)}
+            <div data-labels style="display:contents">${labelInputsHtml(null, formBook(null))}</div>
           </div>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
@@ -2170,11 +2274,13 @@
     }
     if (!isDateKey(date)) { showToast('Choose a valid date.', 'error'); focusField(form, 'date'); return; }
 
+    const bookId = String(fd.get('bookId') || '') || null;
+    state.activeBook = bookId || 'demo';
     if (existing) {
-      Object.assign(existing, { type, amount, accountId, toAccountId, categoryId: categoryId || null, date, note }, readLabelInputs(fd));
+      Object.assign(existing, { type, amount, accountId, toAccountId, categoryId: categoryId || null, date, note, bookId }, readLabelInputs(fd));
     } else {
       state.transactions.push({ id: uid('tx'), type, amount, accountId, toAccountId, categoryId: categoryId || null, date, note, createdAt: new Date().toISOString(),
-        bookId: null, createdBy: null, status: 'active', ...readLabelInputs(fd) });
+        bookId, createdBy: state.activeUser, status: 'active', ...readLabelInputs(fd) });
     }
     saveState();
     closeModal(false);
@@ -2309,7 +2415,10 @@
     if (amount > 1e12) { showToast('That amount is too large to record.', 'error'); focusField(form, 'amount'); return; }
     if (!findAccount(accountId) || !findAccount(toAccountId) || accountId === toAccountId) { showToast('Choose two different accounts for a transfer.', 'error'); focusField(form, 'toAccountId'); return; }
     if (!isDateKey(date)) { showToast('Choose a valid date.', 'error'); focusField(form, 'date'); return; }
-    state.transactions.push({ id: uid('tx'), type: 'transfer', amount, accountId, toAccountId, categoryId: null, date, note, createdAt: new Date().toISOString() });
+    const bookId = String(fd.get('bookId') || '') || state.activeUser;
+    state.activeBook = bookId;
+    state.transactions.push({ id: uid('tx'), type: 'transfer', amount, accountId, toAccountId, categoryId: null, date, note, createdAt: new Date().toISOString(),
+      bookId, createdBy: state.activeUser, status: 'active', ...readLabelInputs(fd) });
     saveState();
     closeModal(false);
     renderApp();
@@ -2514,6 +2623,8 @@
     'import-data': () => { const input = document.getElementById('import-file'); if (input) { input.value = ''; input.click(); } },
     'reset-demo': () => loadDemoData(),
     'start-fresh': () => startFresh(),
+    'inline-toggle': (t) => toggleInline(t),
+    'inline-add': (t) => addInline(t),
     'label-tab': (t) => { ui.labelTab = t.dataset.kind; renderApp(); },
     'add-label': () => openLabelModal(),
     'edit-label': (t) => openLabelModal(t.dataset.id),
@@ -2588,7 +2699,15 @@
     document.addEventListener('change', (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
-      if (t.id === 'import-file') {
+      if (t.id === 'user-switch' || t.id === 'book-switch') {
+        const book = currentBook();
+        if (t.id === 'user-switch') { state.activeUser = t.value; state.activeBook = ['common', 'demo', t.value].includes(book) ? book : t.value; }
+        else state.activeBook = t.value;
+        saveState();
+        renderApp();
+      } else if (t.name === 'bookId') {
+        refreshBookFields(t.closest('form'));
+      } else if (t.id === 'import-file') {
         const file = t.files && t.files[0];
         t.value = '';
         if (file) handleImportFile(file);
@@ -2615,7 +2734,10 @@
 
     document.addEventListener('keydown', (e) => {
       if (!ui.modalOpen) return;
-      if (e.key === 'Escape') {
+      if (e.key === 'Enter' && e.target.matches('[data-inline-name]')) {
+        e.preventDefault();
+        addInline(e.target.parentElement.querySelector('[data-action="inline-add"]'));
+      } else if (e.key === 'Escape') {
         e.preventDefault();
         closeModal();
       } else if (e.key === 'Tab') {
