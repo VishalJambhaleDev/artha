@@ -1,4 +1,13 @@
 'use strict';
+
+  // If startup fails, say why instead of leaving a blank page.
+  window.addEventListener('error', (e) => {
+    if (document.body.innerText.trim()) return;
+    const note = document.createElement('p');
+    note.style.padding = '24px';
+    note.textContent = `CashBook could not start: ${e.message}`;
+    document.body.appendChild(note);
+  });
 /* ==========================================================================
    CashBook — a local-first personal finance tracker
    Vanilla JS · no build step · data stays in this browser
