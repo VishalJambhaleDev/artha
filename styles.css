@@ -1197,12 +1197,17 @@ input[type="date"].input { padding-right: 10px; }
 /* Books drawer, review queue, compact entry form */
 .menu-btn { display: none; position: relative; font-size: 1.15rem; }
 .menu-btn b { position: absolute; top: -5px; right: -5px; min-width: 18px; border-radius: 9px; background: #c2410c; color: #fff; font-size: 0.68rem; line-height: 18px; }
-.side-book { width: 100%; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.side-book { width: 100%; border: 0; font-family: inherit; text-align: left; cursor: pointer; }
 .side-book:not(.active) { background: none; }
-.side-user { width: auto; align-self: flex-start; margin-top: 8px; padding: 4px 8px; font-size: 0.78rem; }
+.side-user { width: 100%; margin: 0; padding: 8px 12px; font-size: 0.84rem; font-weight: 700; }
+.period-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 440px; margin-bottom: 14px; }
+.tx-group .tx-group-head { padding-top: 6px; }
 .view-chip { font-size: 0.76rem; color: var(--muted); margin-bottom: 10px; }
 .view-chip a { font-weight: 700; color: var(--accent-text); }
-.review-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.review-page { display: grid; gap: 16px; }
+.review-page .page-head { margin-bottom: 0; }
+.review-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; max-width: 440px; border-radius: 16px; background: var(--surface-3); }
+.review-tabs .chip { justify-content: center; text-align: center; }
 .review-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
 .review-card { padding: 16px 18px; display: grid; gap: 7px; }
 .review-card h3 { font-size: 1rem; overflow-wrap: anywhere; }
@@ -1230,3 +1235,4 @@ input[type="date"].input { padding-right: 10px; }
 #tx-form .amount-field, #transfer-form .amount-field { height: 56px; }
 #tx-form .type-toggle { margin-bottom: 10px; }
 .modal:has(#tx-form, #transfer-form) .modal-head p { display: none; }
+.review-list > p { grid-column: 1 / -1; max-width: 440px; }
