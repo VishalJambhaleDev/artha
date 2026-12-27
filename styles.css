@@ -650,7 +650,7 @@ img { max-width: 100%; display: block; }
 .tx-amount.expense { color: var(--expense); }
 .tx-amount.transfer { color: var(--ink-2); }
 .tx-time { font-size: 0.68rem; font-weight: 600; color: var(--faint); white-space: nowrap; }
-.recent-card .tx-list { margin-bottom: -4px; }
+.recent-card .tx-list { margin-bottom: 10px; }
 .recent-card .text-link { margin-top: 12px; }
 
 /* ---------- Accounts mini list (overview) ---------- */
@@ -1200,11 +1200,22 @@ input[type="date"].input { padding-right: 10px; }
 .side-book { width: 100%; border: 0; font: inherit; text-align: left; cursor: pointer; }
 .side-book:not(.active) { background: none; }
 .side-user { width: auto; align-self: flex-start; margin-top: 8px; padding: 4px 8px; font-size: 0.78rem; }
-.view-chip { font-size: 0.76rem; color: var(--muted); margin-bottom: -4px; }
+.view-chip { font-size: 0.76rem; color: var(--muted); margin-bottom: 10px; }
 .view-chip a { font-weight: 700; color: var(--accent-text); }
-.review-row { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
-.review-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
-.badge-pill { font-size: 0.68rem; padding: 1px 8px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); }
+.review-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.review-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
+.review-card { padding: 16px 18px; display: grid; gap: 7px; }
+.review-card h3 { font-size: 1rem; overflow-wrap: anywhere; }
+.review-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.review-amount { font-size: 1.3rem; }
+.status { font-size: 0.68rem; font-weight: 800; padding: 3px 10px; border-radius: 99px; }
+.status.new { background: rgba(46, 139, 104, 0.16); color: var(--accent-text); }
+.status.edit { background: rgba(202, 138, 4, 0.18); }
+.status.bad { background: rgba(194, 65, 12, 0.16); }
+.route { justify-self: start; font-size: 0.74rem; font-weight: 700; padding: 3px 9px; border: 1px solid var(--line); border-radius: 8px; }
+.diff { list-style: none; margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--surface-3); font-size: 0.78rem; }
+.review-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.review-actions .btn { flex: 1; }
 #tx-form, #transfer-form { padding-bottom: 0; }
 #tx-form .form-grid, #transfer-form .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 #tx-form .form-grid > .wide, .form-grid > .more { grid-column: 1 / -1; }
