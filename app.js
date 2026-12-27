@@ -15,7 +15,7 @@
 (() => {
   const STORAGE_KEY = 'cashbook.state.v1';
   const APP_VERSION = '1.0.0';
-  const ROUTES = ['overview', 'transactions', 'budgets', 'accounts', 'reports', 'settings'];
+  const ROUTES = ['overview', 'transactions', 'budgets', 'accounts', 'reports', 'settings', 'review'];
   const MONTH_ROUTES = new Set(['overview', 'transactions', 'budgets', 'reports']);
   const THEMES = ['light', 'dark', 'system'];
 
@@ -581,7 +581,7 @@
       let toAccountId = null, categoryId = null;
       if (type === 'transfer') {
         toAccountId = String(t.toAccountId || '');
-        if (!accIds.has(toAccountId) || toAccountId === accountId) return;
+        if (!accIds.has(toAccountId) || (toAccountId === accountId && !(BOOK_IDS.includes(t.toBookId) && t.toBookId !== t.bookId))) return;
       } else {
         categoryId = String(t.categoryId || '');
         if (!categories.some((c) => c.id === categoryId && c.kind === type)) categoryId = null;
@@ -591,6 +591,7 @@
       transactions.push({ id, type, amount, accountId, toAccountId, categoryId, date, note: String(t.note || '').trim().slice(0, 80), createdAt: created,
         bookId: isV2 ? pick(t.bookId, BOOK_IDS, null) : null, createdBy: owner(t.createdBy),
         status: pick(t.status, TX_STATUSES, 'active'),
+        toBookId: type === 'transfer' ? pick(t.toBookId, BOOK_IDS, null) : null, review: t.review || null,
         tagIds: Array.isArray(t.tagIds) ? t.tagIds.filter((x) => tags.has(x)) : [],
         paymentModeId: modes.has(t.paymentModeId) ? t.paymentModeId : null,
         partyId: parties.has(t.partyId) ? t.partyId : null,
@@ -649,11 +650,12 @@
   function accountBalances() {
     const map = {};
     state.accounts.forEach((a) => { map[a.id] = openingOf(a); });
+    const book = currentBook();
     visibleTx().forEach((tx) => {
       const amount = Number(tx.amount) || 0;
       if (tx.type === 'transfer') {
-        if (map[tx.accountId] !== undefined) map[tx.accountId] -= amount;
-        if (map[tx.toAccountId] !== undefined) map[tx.toAccountId] += amount;
+        if (fromBook(tx) === book && map[tx.accountId] !== undefined) map[tx.accountId] -= amount;
+        if (intoBook(tx) === book && map[tx.toAccountId] !== undefined) map[tx.toAccountId] += amount;
       } else if (tx.type === 'income') {
         if (map[tx.accountId] !== undefined) map[tx.accountId] += amount;
       } else if (tx.type === 'expense') {
@@ -750,6 +752,7 @@
       if (tx.date > cutoff) return;
       if (tx.type === 'income') balance += tx.amount;
       else if (tx.type === 'expense') balance -= tx.amount;
+      else if (tx.toBookId) balance += intoBook(tx) === currentBook() ? tx.amount : -tx.amount;
     });
     return roundMoney(balance);
   }
@@ -774,7 +777,7 @@
     { route: 'accounts', label: 'Accounts', icon: 'wallet' },
     { route: 'reports', label: 'Reports', icon: 'chart' }
   ];
-  const PAGE_TITLES = { overview: 'Overview', transactions: 'Transactions', budgets: 'Budgets', accounts: 'Accounts', reports: 'Reports', settings: 'Settings' };
+  const PAGE_TITLES = { review: 'Review', overview: 'Overview', transactions: 'Transactions', budgets: 'Budgets', accounts: 'Accounts', reports: 'Reports', settings: 'Settings' };
   const BOTTOM_ITEMS = [
     { route: 'overview', label: 'Home', icon: 'dashboard' },
     { route: 'transactions', label: 'Activity', icon: 'receipt' }
@@ -789,10 +792,11 @@
   }
 
   function renderRoute() {
-    return routeHtml().replace(/<div class="page[^"]*">/, (open) => open + bookBarHtml());
+    return routeHtml().replace(/<div class="page[^"]*">/, (open) => open + viewChipHtml());
   }
   function routeHtml() {
     switch (ui.route) {
+      case 'review': return renderReviewPage();
       case 'transactions': return renderTransactionsPage();
       case 'budgets': return renderBudgetsPage();
       case 'accounts': return renderAccountsPage();
@@ -809,13 +813,16 @@
     const themeLabel = resolvedTheme() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
 
     const navLink = (item) => `<a class="nav-item${route === item.route ? ' active' : ''}" href="#/${item.route}"${route === item.route ? ' aria-current="page"' : ''}>${icon(item.icon)}<span>${item.label}</span></a>`;
+    els.sidebar.classList.remove('open');
+    const waiting = toReview().length;
     els.sidebar.innerHTML = `
       <div class="brand">
         <span class="brand-mark">${LOGO_SVG}</span>
         <div class="brand-text"><span class="brand-name">CashBook</span><span class="brand-tag">Personal ledger</span></div>
       </div>
+      ${sideBooksHtml()}
       <p class="side-label">Workspace</p>
-      <nav class="side-nav" aria-label="Workspace">${NAV_ITEMS.map(navLink).join('')}</nav>
+      <nav class="side-nav" aria-label="Workspace">${NAV_ITEMS.map(navLink).join('')}${navLink({ route: 'review', label: waiting ? `Review (${waiting})` : 'Review', icon: 'receipt' })}</nav>
       <p class="side-label">Preferences</p>
       <nav class="side-nav" aria-label="Preferences">${navLink({ route: 'settings', label: 'Settings', icon: 'settings' })}</nav>
       <div class="side-bottom">
@@ -829,6 +836,7 @@
 
     els.topbar.innerHTML = `
       <div class="topbar-inner">
+        <button type="button" class="icon-btn menu-btn" data-action="open-menu" aria-label="Books and menu${waiting ? `, ${waiting} to review` : ''}">☰${waiting ? `<b>${waiting}</b>` : ''}</button>
         <a class="topbar-brand" href="#/overview" aria-label="CashBook overview">
           <span class="brand-mark sm">${LOGO_SVG}</span>
           <div class="brand-text"><span class="brand-name">CashBook</span><span class="brand-tag">Personal ledger</span></div>
@@ -886,6 +894,7 @@
       iconName = 'transfer'; color = 'var(--transfer)'; cls = 'transfer';
       title = (tx.note || '').trim() || 'Transfer';
       sub = `${(acc && acc.name) || 'Account'} → ${(to && to.name) || 'Account'}`;
+      if (tx.toBookId) sub += ` · ${bookName(tx.bookId)} → ${bookName(tx.toBookId)}`;
       amount = formatMoney(tx.amount);
     } else {
       const cat = categoryFor(tx);
@@ -1551,24 +1560,35 @@
     const books = booksForUser();
     return books.includes(state.activeBook) ? state.activeBook : (hasUnassigned() ? 'demo' : state.activeUser);
   }
-  function visibleTx() { const book = currentBook(); return state.transactions.filter((t) => (t.bookId || 'demo') === book); }
+  function fromBook(t) { return t.bookId || 'demo'; }
+  function intoBook(t) { return t.toBookId || fromBook(t); }
+  function visibleTx() { const book = currentBook(); return state.transactions.filter((t) => t.status === 'active' && (fromBook(t) === book || intoBook(t) === book)); }
   function openingOf(account) { return currentBook() === (hasUnassigned() ? 'demo' : 'common') ? Number(account.initialBalance) || 0 : 0; }
   function isVisible(item) { return item.scope === 'shared' || !item.ownerId || item.ownerId === state.activeUser; }
-  function bookBarHtml() {
-    const items = (ids, names) => ids.map((id) => ({ id, name: names[id] }));
-    return `<div class="form-grid" style="margin-bottom:16px">
-      <label class="field"><span class="field-label">Person</span><span class="select-wrap"><select class="select" id="user-switch">${optionsHtml(items(USER_IDS, USER_NAMES), state.activeUser)}</select>${icon('chevronDown')}</span></label>
-      <label class="field"><span class="field-label">Book</span><span class="select-wrap"><select class="select" id="book-switch">${optionsHtml(items(booksForUser(), BOOK_NAMES), currentBook())}</select>${icon('chevronDown')}</span></label>
-    </div>`;
+  function viewChipHtml() {
+    const n = toReview().length;
+    return `<p class="view-chip">${esc(BOOK_NAMES[currentBook()])} · ${USER_NAMES[state.activeUser]}${n ? ` · <a href="#/review">${n} to review</a>` : ''}</p>`;
+  }
+  function sideBooksHtml() {
+    const books = booksForUser().map((id) => `<button type="button" class="nav-item side-book${id === currentBook() ? ' active' : ''}" data-action="set-book" data-book="${id}" aria-pressed="${id === currentBook()}">${icon('wallet')}<span>${BOOK_NAMES[id]}</span></button>`).join('');
+    const users = optionsHtml(USER_IDS.map((id) => ({ id, name: USER_NAMES[id] })), state.activeUser);
+    return `<select class="input side-user" id="user-switch" aria-label="Person">${users}</select><p class="side-label">Books</p><nav class="side-nav" aria-label="Books">${books}</nav>`;
   }
   // The book an entry form starts on: the entry's own, else the one on screen.
   function formBook(tx) {
     if (tx) return tx.bookId || '';
     return currentBook() === 'demo' ? state.activeUser : currentBook();
   }
-  function bookFieldHtml(tx) {
-    const ids = ['common', state.activeUser, ...(tx && !tx.bookId ? [''] : [])];
-    return fieldHtml('Book', selectHtml('bookId', ids.map((id) => ({ id, name: BOOK_NAMES[id || 'demo'] })), formBook(tx)));
+  function bookFieldHtml(tx, name = 'bookId', label = 'Book') {
+    const ids = ['common', state.activeUser, ...(name === 'bookId' && label !== 'Book' ? [] : [otherUser()])];
+    if (tx && !tx.bookId) ids.push('');
+    const selected = formBook(tx);
+    if (selected && !ids.includes(selected)) ids.push(selected);
+    return fieldHtml(label, selectHtml(name, ids.map((id) => ({ id, name: bookName(id) })), selected));
+  }
+  function moreHtml(values, book, keep) {
+    const open = values && (values.paymentModeId || values.partyId || (values.tagIds || []).length || Object.keys(values.custom || {}).length);
+    return `<details class="more"${open ? ' open' : ''}><summary>More details: payment, party, tags</summary><div class="form-grid"><div data-labels style="display:contents">${labelInputsHtml(values, book, keep)}</div></div></details>`;
   }
   // Items offered in a form: the Common Book takes shared items only. An entry keeps what it already has.
   function usable(item, book, keep) {
@@ -1630,10 +1650,47 @@
     const id = form.querySelector('[name="id"]');
     const existing = id && state.transactions.find((t) => t.id === id.value);
     const fd = new FormData(form);
-    const book = String(fd.get('bookId') || '');
+    const book = fd.get('toBookId') === 'common' ? 'common' : String(fd.get('bookId') || '');
     const category = form.querySelector('[name="categoryId"]');
     if (category) category.innerHTML = categoryOptionsHtml(formType(form), category.value, book, existing);
     form.querySelector('[data-labels]').innerHTML = labelInputsHtml(readLabelInputs(fd), book, existing);
+  }
+
+  /* ---------- Review queue: one record changes status, never copied ---------- */
+  const CORE_KEYS = ['type', 'amount', 'accountId', 'toAccountId', 'categoryId', 'date', 'bookId', 'toBookId'];
+  function otherUser() { return state.activeUser === 'u1' ? 'u2' : 'u1'; }
+  function bookName(id) { return id === otherUser() ? `${BOOK_NAMES[id]} (${USER_NAMES[id]})` : BOOK_NAMES[id || 'demo']; }
+  function needsReview(...books) { return books.some((b) => b && b !== state.activeUser); }
+  function toReview() { return state.transactions.filter((t) => t.status === 'pending' && t.createdBy !== state.activeUser); }
+  function sentByMe() { return state.transactions.filter((t) => t.status !== 'active' && t.createdBy === state.activeUser); }
+
+  function reviewRow(t, mine) {
+    const acc = (id) => (findAccount(id) || {}).name || 'Account';
+    const title = t.note || (t.type === 'transfer' ? 'Transfer' : categoryFor(t).name);
+    const detail = t.type === 'transfer'
+      ? `${bookName(t.bookId)} (${acc(t.accountId)}) → ${bookName(t.toBookId || t.bookId)} (${acc(t.toAccountId)})`
+      : `${t.type === 'income' ? 'Income' : 'Expense'} · ${bookName(t.bookId)} · ${categoryFor(t).name} · ${acc(t.accountId)}`;
+    const btn = (action, label, cls) => `<button type="button" class="btn btn-sm ${cls}" data-action="${action}" data-id="${esc(t.id)}">${label}</button>`;
+    const buttons = mine ? btn('drop-tx', t.status === 'rejected' ? 'Remove' : 'Withdraw', 'btn-ghost')
+      : btn('accept-tx', 'Accept', 'btn-primary') + btn('review-edit', 'Edit', 'btn-secondary') + btn('reject-tx', 'Reject', 'btn-ghost');
+    return `<div class="review-row"><div><strong>${esc(title)}</strong> <span class="badge-pill">${t.status === 'rejected' ? 'Rejected' : 'Pending'}</span>
+      <p class="card-sub">${esc(detail)} · ${esc(shortDateLabel(t.date))}${mine ? '' : ` · from ${esc(USER_NAMES[t.createdBy] || 'unknown')}`}</p></div>
+      <strong>${esc(formatMoney(t.amount))}</strong><div class="review-actions">${buttons}</div></div>`;
+  }
+  function renderReviewPage() {
+    const card = (title, list, mine, empty) => `<section class="card settings-card"><div class="card-head"><h2 class="card-title">${title} (${list.length})</h2></div>
+      ${list.map((t) => reviewRow(t, mine)).join('') || `<p class="card-sub">${empty}</p>`}</section>`;
+    return `<div class="page">${card('Waiting for you', toReview(), false, 'Nothing to review.')}${card('Sent by you', sentByMe(), true, 'Nothing waiting on the other person.')}</div>`;
+  }
+  function decide(id, action) {
+    const t = toReview().find((x) => x.id === id);
+    if (!t) return;
+    t.status = action === 'accept' ? 'active' : 'rejected';
+    t.review = { by: state.activeUser, action, at: new Date().toISOString() };
+    saveState();
+    closeModal(false);
+    renderApp();
+    showToast(action === 'accept' ? 'Accepted.' : 'Rejected.');
   }
 
   /* ---------- Labels: categories, tags, payment modes, parties, custom fields ---------- */
@@ -2011,6 +2068,8 @@
     if (type === 'transfer' && state.accounts.length < 2) { showToast('Add a second account before making a transfer.', 'info'); return; }
     const kind = type === 'income' ? 'income' : 'expense';
     const book = formBook(existing);
+    const review = Boolean(opts.review);
+    const locked = review || Boolean(existing && existing.toBookId);
     const cats = categoriesOfKind(kind, book, existing);
     const categoryId = existing && existing.type !== 'transfer' ? existing.categoryId || '' : (cats[0] && cats[0].id) || '';
     const accountId = existing ? existing.accountId : state.accounts[0].id;
@@ -2021,10 +2080,10 @@
     const html = `
       <div class="modal-backdrop" data-action="close-modal"></div>
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-        ${modalHead(existing ? 'Edit transaction' : 'Add transaction', existing ? 'Update the details or remove this entry.' : 'Log a purchase, income or a move between your accounts.')}
+        ${modalHead(review ? 'Edit and accept' : existing ? 'Edit transaction' : 'Add transaction', existing ? 'Update the details or remove this entry.' : 'Log a purchase, income or a move between your accounts.')}
         <form id="tx-form" class="modal-body" novalidate>
           <input type="hidden" name="id" value="${esc(existing ? existing.id : '')}">
-          <div class="type-toggle" role="tablist" aria-label="Transaction type">
+          <div class="type-toggle${locked ? ' hidden' : ''}" role="tablist" aria-label="Transaction type">
             ${typeBtn('expense', 'Expense', 'arrowUpRight')}
             ${typeBtn('income', 'Income', 'arrowDownLeft')}
             ${typeBtn('transfer', 'Transfer', 'transfer')}
@@ -2039,7 +2098,7 @@
               <span class="select-wrap"><select class="select" name="categoryId" id="tx-category"${type === 'transfer' ? ' disabled' : ''}>${categoryOptionsHtml(kind, categoryId, book, existing)}</select>${icon('chevronDown')}</span></label>
               ${inlineHtml('category', 'category')}
             </div>
-            ${bookFieldHtml(existing)}
+            ${locked ? `<input type="hidden" name="bookId" value="${esc(existing.bookId || '')}"><input type="hidden" name="review" value="${review ? '1' : ''}">` : bookFieldHtml(existing)}
             <label class="field">
               <span class="field-label" id="tx-account-label">${type === 'transfer' ? 'From account' : 'Account'}</span>
               <span class="select-wrap"><select class="select" name="accountId">${accountOptionsHtml(accountId)}</select>${icon('chevronDown')}</span>
@@ -2052,16 +2111,16 @@
               <span class="field-label">Date</span>
               <input class="input" type="date" name="date" value="${esc(date)}" required>
             </label>
-            <label class="field">
+            <label class="field wide">
               <span class="field-label">Note <small>Optional</small></span>
               <input class="input" name="note" type="text" maxlength="80" placeholder="${type === 'transfer' ? 'e.g. Monthly savings' : 'e.g. Whole Foods Market'}" value="${esc(note)}" autocomplete="off">
             </label>
-            <div data-labels style="display:contents">${labelInputsHtml(existing, book, existing)}</div>
+            ${moreHtml(existing, book, existing)}
           </div>
           <div class="modal-actions">
-            ${existing ? `<button type="button" class="icon-btn danger" data-action="delete-tx" data-id="${esc(existing.id)}" aria-label="Delete transaction" title="Delete transaction">${icon('trash')}</button>` : ''}
+            ${existing && !review ? `<button type="button" class="icon-btn danger" data-action="delete-tx" data-id="${esc(existing.id)}" aria-label="Delete transaction" title="Delete transaction">${icon('trash')}</button>` : ''}
             <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
-            <button type="submit" class="btn btn-primary">${existing ? 'Save changes' : 'Add transaction'}</button>
+            <button type="submit" class="btn btn-primary">${review ? 'Save and accept' : existing ? 'Save changes' : 'Add transaction'}</button>
           </div>
         </form>
       </div>`;
@@ -2229,8 +2288,9 @@
               <span class="field-label">Note <small>Optional</small></span>
               <input class="input" name="note" type="text" maxlength="80" placeholder="e.g. Monthly savings" autocomplete="off">
             </label>
-            ${bookFieldHtml(null)}
-            <div data-labels style="display:contents">${labelInputsHtml(null, formBook(null))}</div>
+            ${bookFieldHtml(null, 'bookId', 'From book')}
+            ${bookFieldHtml(null, 'toBookId', 'To book')}
+            ${moreHtml(null, formBook(null))}
           </div>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
@@ -2267,7 +2327,7 @@
     if (amount > 1e12) { showToast('That amount is too large to record.', 'error'); focusField(form, 'amount'); return; }
     if (!findAccount(accountId)) { showToast('Choose a valid account.', 'error'); focusField(form, 'accountId'); return; }
     if (type === 'transfer') {
-      if (!findAccount(toAccountId) || toAccountId === accountId) { showToast('Choose two different accounts for a transfer.', 'error'); focusField(form, 'toAccountId'); return; }
+      if (!findAccount(toAccountId) || (toAccountId === accountId && !(existing && existing.toBookId))) { showToast('Choose two different accounts for a transfer.', 'error'); focusField(form, 'toAccountId'); return; }
     } else if (categoryId) {
       const cat = findCategory(categoryId);
       if (!cat || cat.kind !== type) { showToast('Choose a category for this transaction.', 'error'); focusField(form, 'categoryId'); return; }
@@ -2275,18 +2335,28 @@
     if (!isDateKey(date)) { showToast('Choose a valid date.', 'error'); focusField(form, 'date'); return; }
 
     const bookId = String(fd.get('bookId') || '') || null;
-    state.activeBook = bookId || 'demo';
-    if (existing) {
-      Object.assign(existing, { type, amount, accountId, toAccountId, categoryId: categoryId || null, date, note, bookId }, readLabelInputs(fd));
+    const toBookId = type === 'transfer' && existing && existing.toBookId !== bookId ? existing.toBookId : null;
+    const values = { type, amount, accountId, toAccountId, categoryId: categoryId || null, date, note, bookId, toBookId, ...readLabelInputs(fd) };
+    let status = existing ? existing.status : null;
+    if (fd.get('review')) {
+      if (!toReview().includes(existing)) { showToast('That item is no longer waiting.', 'error'); closeModal(false); renderApp(); return; }
+      const before = {};
+      CORE_KEYS.forEach((k) => { before[k] = existing[k]; });
+      Object.assign(existing, values, { status: 'active', review: { by: state.activeUser, action: 'edit', at: new Date().toISOString(), before } });
+      status = 'active';
     } else {
-      state.transactions.push({ id: uid('tx'), type, amount, accountId, toAccountId, categoryId: categoryId || null, date, note, createdAt: new Date().toISOString(),
-        bookId, createdBy: state.activeUser, status: 'active', ...readLabelInputs(fd) });
+      // A change to money, account, date or book in a shared entry needs approval again.
+      const changed = !existing || CORE_KEYS.some((k) => (existing[k] || null) !== (values[k] || null));
+      if (changed) status = needsReview(bookId, toBookId, existing && existing.bookId, existing && existing.toBookId) ? 'pending' : 'active';
+      const meta = changed && status === 'pending' ? { createdBy: state.activeUser, review: null } : {};
+      if (existing) Object.assign(existing, values, { status }, meta);
+      else state.transactions.push({ id: uid('tx'), createdAt: new Date().toISOString(), createdBy: state.activeUser, ...values, status });
+      if (booksForUser().includes(bookId || 'demo')) state.activeBook = bookId || 'demo';
     }
     saveState();
     closeModal(false);
     renderApp();
-    const noun = type === 'income' ? 'Income' : type === 'transfer' ? 'Transfer' : 'Expense';
-    showToast(existing ? 'Transaction updated.' : `${noun} ${type === 'transfer' ? 'recorded' : 'added'}.`);
+    showToast(status === 'pending' ? `Sent to ${USER_NAMES[otherUser()]} for review.` : existing ? 'Transaction updated.' : 'Transaction added.');
   }
 
   function deleteTransaction(id) {
@@ -2413,16 +2483,19 @@
     const note = String(fd.get('note') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
     if (!Number.isFinite(amount) || amount <= 0) { showToast('Enter an amount greater than zero.', 'error'); focusField(form, 'amount'); return; }
     if (amount > 1e12) { showToast('That amount is too large to record.', 'error'); focusField(form, 'amount'); return; }
-    if (!findAccount(accountId) || !findAccount(toAccountId) || accountId === toAccountId) { showToast('Choose two different accounts for a transfer.', 'error'); focusField(form, 'toAccountId'); return; }
+    if (!findAccount(accountId) || !findAccount(toAccountId) || (accountId === toAccountId && fd.get('bookId') === fd.get('toBookId'))) { showToast('Choose two different accounts for a transfer.', 'error'); focusField(form, 'toAccountId'); return; }
     if (!isDateKey(date)) { showToast('Choose a valid date.', 'error'); focusField(form, 'date'); return; }
     const bookId = String(fd.get('bookId') || '') || state.activeUser;
+    const to = String(fd.get('toBookId') || bookId);
+    const toBookId = to === bookId ? null : to;
+    const status = needsReview(bookId, toBookId) ? 'pending' : 'active';
     state.activeBook = bookId;
     state.transactions.push({ id: uid('tx'), type: 'transfer', amount, accountId, toAccountId, categoryId: null, date, note, createdAt: new Date().toISOString(),
-      bookId, createdBy: state.activeUser, status: 'active', ...readLabelInputs(fd) });
+      bookId, createdBy: state.activeUser, status, toBookId, ...readLabelInputs(fd) });
     saveState();
     closeModal(false);
     renderApp();
-    showToast('Transfer recorded.');
+    showToast(status === 'pending' ? `Sent to ${USER_NAMES[otherUser()]} for review.` : 'Transfer recorded.');
   }
 
   /* ---------- Settings & data handlers ---------- */
@@ -2623,6 +2696,12 @@
     'import-data': () => { const input = document.getElementById('import-file'); if (input) { input.value = ''; input.click(); } },
     'reset-demo': () => loadDemoData(),
     'start-fresh': () => startFresh(),
+    'open-menu': () => els.sidebar.classList.add('open'),
+    'set-book': (t) => { state.activeBook = t.dataset.book; saveState(); renderApp(); },
+    'accept-tx': (t) => decide(t.dataset.id, 'accept'),
+    'reject-tx': (t) => openConfirm({ title: 'Reject this entry?', message: 'It will not count in any balance. The sender can see it was rejected.', confirmLabel: 'Reject', onConfirm: () => decide(t.dataset.id, 'reject') }),
+    'review-edit': (t) => openTransactionModal({ id: t.dataset.id, review: true }),
+    'drop-tx': (t) => { if (!sentByMe().some((x) => x.id === t.dataset.id)) return; state.transactions = state.transactions.filter((x) => x.id !== t.dataset.id); saveState(); renderApp(); showToast('Removed.'); },
     'inline-toggle': (t) => toggleInline(t),
     'inline-add': (t) => addInline(t),
     'label-tab': (t) => { ui.labelTab = t.dataset.kind; renderApp(); },
@@ -2669,6 +2748,10 @@
         els.main.scrollIntoView({ block: 'start' });
         return;
       }
+      if (els.sidebar.classList.contains('open')) {
+        if (!els.sidebar.contains(target)) { els.sidebar.classList.remove('open'); e.preventDefault(); return; }
+        if (target.closest('a')) els.sidebar.classList.remove('open');
+      }
       const trigger = target.closest('[data-action]');
       if (!trigger) return;
       const action = trigger.dataset.action;
@@ -2705,7 +2788,7 @@
         else state.activeBook = t.value;
         saveState();
         renderApp();
-      } else if (t.name === 'bookId') {
+      } else if (t.name === 'bookId' || t.name === 'toBookId') {
         refreshBookFields(t.closest('form'));
       } else if (t.id === 'import-file') {
         const file = t.files && t.files[0];
@@ -2733,6 +2816,7 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') els.sidebar.classList.remove('open');
       if (!ui.modalOpen) return;
       if (e.key === 'Enter' && e.target.matches('[data-inline-name]')) {
         e.preventDefault();
