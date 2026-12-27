@@ -509,6 +509,8 @@
     return out;
   }
 
+  function cleanName(value, fallback) { return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 30) || fallback; }
+
   function normalizeState(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const isV2 = raw.schema === 2;
@@ -567,6 +569,15 @@
     const labelIds = (kind) => new Set(labels.filter((l) => l.kind === kind).map((l) => l.id));
     const tags = labelIds('tag'), modes = labelIds('mode'), parties = labelIds('party');
 
+    const userNames = {};
+    USER_IDS.forEach((u) => { userNames[u] = cleanName(raw.userNames && raw.userNames[u], USER_NAMES[u]); });
+    const savedBooks = (Array.isArray(raw.books) ? raw.books : []).filter(Boolean);
+    const books = BOOK_IDS.map((id) => ({ id, name: cleanName((savedBooks.find((b) => b.id === id) || {}).name, BOOK_NAMES[id]), ownerId: id === 'common' ? null : id }));
+    savedBooks.forEach((b) => {
+      if (String(b.id).startsWith('book') && !books.some((x) => x.id === b.id)) books.push({ id: b.id, name: cleanName(b.name, 'Cashbook'), ownerId: pick(b.ownerId, USER_IDS, null) });
+    });
+    const bookIds = books.map((b) => b.id);
+
     const seenTx = new Set();
     const transactions = [];
     raw.transactions.forEach((t) => {
@@ -581,7 +592,7 @@
       let toAccountId = null, categoryId = null;
       if (type === 'transfer') {
         toAccountId = String(t.toAccountId || '');
-        if (!accIds.has(toAccountId) || (toAccountId === accountId && !(BOOK_IDS.includes(t.toBookId) && t.toBookId !== t.bookId))) return;
+        if (!accIds.has(toAccountId) || (toAccountId === accountId && !(bookIds.includes(t.toBookId) && t.toBookId !== t.bookId))) return;
       } else {
         categoryId = String(t.categoryId || '');
         if (!categories.some((c) => c.id === categoryId && c.kind === type)) categoryId = null;
@@ -589,9 +600,9 @@
       seenTx.add(id);
       const created = t.createdAt && !Number.isNaN(Date.parse(t.createdAt)) ? new Date(t.createdAt).toISOString() : `${date}T12:00:00.000Z`;
       transactions.push({ id, type, amount, accountId, toAccountId, categoryId, date, note: String(t.note || '').trim().slice(0, 80), createdAt: created,
-        bookId: isV2 ? pick(t.bookId, BOOK_IDS, null) : null, createdBy: owner(t.createdBy),
+        bookId: isV2 ? pick(t.bookId, bookIds, null) : null, createdBy: owner(t.createdBy),
         status: pick(t.status, TX_STATUSES, 'active'),
-        toBookId: type === 'transfer' ? pick(t.toBookId, BOOK_IDS, null) : null, review: t.review || null,
+        toBookId: type === 'transfer' ? pick(t.toBookId, bookIds, null) : null, review: t.review || null, request: t.request || null,
         tagIds: Array.isArray(t.tagIds) ? t.tagIds.filter((x) => tags.has(x)) : [],
         paymentModeId: modes.has(t.paymentModeId) ? t.paymentModeId : null,
         partyId: parties.has(t.partyId) ? t.partyId : null,
@@ -615,8 +626,8 @@
     const theme = raw.settings && THEMES.includes(raw.settings.theme) ? raw.settings.theme : 'light';
     const name = String((raw.profile && raw.profile.name) || '').trim().slice(0, 40) || 'Alex Morgan';
     const activeUser = pick(raw.activeUser, USER_IDS, 'u1');
-    const activeBook = pick(raw.activeBook, ['common', activeUser, 'demo'], null);
-    return { version: 1, schema: 2, activeUser, activeBook, profile: { name }, currency, settings: { theme }, accounts, categories, labels, budgets, transactions };
+    const activeBook = pick(raw.activeBook, [...books.filter((b) => !b.ownerId || b.ownerId === activeUser).map((b) => b.id), 'demo'], null);
+    return { version: 1, schema: 2, userNames, books, activeUser, activeBook, profile: { name }, currency, settings: { theme }, accounts, categories, labels, budgets, transactions };
   }
 
   function loadState() {
@@ -666,7 +677,7 @@
     return map;
   }
   function accountUseCount(accountId) {
-    return state.transactions.reduce((n, tx) => n + (tx.accountId === accountId || tx.toAccountId === accountId ? 1 : 0), 0);
+    return state.transactions.reduce((n, tx) => n + ([tx, (tx.request && tx.request.values) || {}].some((v) => v.accountId === accountId || v.toAccountId === accountId) ? 1 : 0), 0);
   }
 
   function monthTotals(mk) {
@@ -903,6 +914,7 @@
       sub = `${cat.name} · ${(acc && acc.name) || 'Account'}`;
       amount = `${tx.type === 'income' ? '+' : '-'}${formatMoney(tx.amount)}`;
     }
+    if (tx.request && tx.request.state === 'pending') sub += ' · Change pending';
     return `
       <button type="button" class="tx-row" data-action="edit-tx" data-id="${esc(tx.id)}" aria-label="Edit transaction: ${esc(title)}, ${esc(amount)}">
         <span class="tx-icon" style="--cat:${color}">${icon(iconName)}</span>
@@ -1555,7 +1567,12 @@
 
   /* ---------- Books and users (one device, so this separates views but is not security) ---------- */
   function hasUnassigned() { return state.transactions.some((t) => !t.bookId); }
-  function booksForUser() { return ['common', state.activeUser, ...(hasUnassigned() ? ['demo'] : [])]; }
+  function findBook(id) { return state.books.find((b) => b.id === id); }
+  function isShared(id) { const b = findBook(id); return Boolean(b) && !b.ownerId; }
+  function userName(id) { return state.userNames[id] || 'unknown'; }
+  function bookTitle(id) { const b = findBook(id); return b ? b.name : BOOK_NAMES.demo; }
+  function myBookIds() { return state.books.filter((b) => !b.ownerId || b.ownerId === state.activeUser).map((b) => b.id); }
+  function booksForUser() { return [...myBookIds(), ...(hasUnassigned() ? ['demo'] : [])]; }
   function currentBook() {
     const books = booksForUser();
     return books.includes(state.activeBook) ? state.activeBook : (hasUnassigned() ? 'demo' : state.activeUser);
@@ -1567,12 +1584,12 @@
   function isVisible(item) { return item.scope === 'shared' || !item.ownerId || item.ownerId === state.activeUser; }
   function viewChipHtml() {
     const n = toReview().length;
-    return `<p class="view-chip">${esc(BOOK_NAMES[currentBook()])} · ${USER_NAMES[state.activeUser]}${n ? ` · <a href="#/review">${n} to review</a>` : ''}</p>`;
+    return `<p class="view-chip">${esc(bookTitle(currentBook()))} · ${esc(userName(state.activeUser))}${n ? ` · <a href="#/review">${n} to review</a>` : ''}</p>`;
   }
   function sideBooksHtml() {
-    const books = booksForUser().map((id) => `<button type="button" class="nav-item side-book${id === currentBook() ? ' active' : ''}" data-action="set-book" data-book="${id}" aria-pressed="${id === currentBook()}">${icon('wallet')}<span>${BOOK_NAMES[id]}</span></button>`).join('');
-    const users = optionsHtml(USER_IDS.map((id) => ({ id, name: USER_NAMES[id] })), state.activeUser);
-    return `<select class="input side-user" id="user-switch" aria-label="Person">${users}</select><p class="side-label">Books</p><nav class="side-nav" aria-label="Books">${books}</nav>`;
+    const books = booksForUser().map((id) => `<button type="button" class="nav-item side-book${id === currentBook() ? ' active' : ''}" data-action="set-book" data-book="${id}" aria-pressed="${id === currentBook()}">${icon('wallet')}<span>${esc(bookTitle(id))}</span></button>`).join('');
+    const users = optionsHtml(USER_IDS.map((id) => ({ id, name: userName(id) })), state.activeUser);
+    return `<select class="input side-user" id="user-switch" aria-label="Person">${users}</select><p class="side-label">Books</p><nav class="side-nav" aria-label="Books">${books}</nav><button type="button" class="btn btn-ghost btn-sm" data-action="new-book">${icon('plus')} New cashbook</button>`;
   }
   // The book an entry form starts on: the entry's own, else the one on screen.
   function formBook(tx) {
@@ -1580,7 +1597,7 @@
     return currentBook() === 'demo' ? state.activeUser : currentBook();
   }
   function bookFieldHtml(tx, name = 'bookId', label = 'Book') {
-    const ids = ['common', state.activeUser, ...(name === 'bookId' && label !== 'Book' ? [] : [otherUser()])];
+    const ids = [...myBookIds(), ...(label === 'From book' ? [] : [otherUser()])];
     if (tx && !tx.bookId) ids.push('');
     const selected = formBook(tx);
     if (selected && !ids.includes(selected)) ids.push(selected);
@@ -1593,7 +1610,7 @@
   // Items offered in a form: the Common Book takes shared items only. An entry keeps what it already has.
   function usable(item, book, keep) {
     const kept = keep && (keep.bookId || '') === book && [keep.categoryId, keep.paymentModeId, keep.partyId, ...(keep.tagIds || []), ...Object.keys(keep.custom || {})].includes(item.id);
-    return kept || (isVisible(item) && (book !== 'common' || item.scope === 'shared'));
+    return kept || (isVisible(item) && (!isShared(book) || item.scope === 'shared'));
   }
 
   function inlineHtml(kind, title) {
@@ -1613,8 +1630,8 @@
     box.style.display = opening ? 'grid' : 'none';
     if (!opening) return;
     const scope = box.querySelector('[data-inline-scope]');
-    scope.value = book === 'common' ? 'shared' : 'personal';
-    scope.disabled = book === 'common';
+    scope.value = isShared(book) ? 'shared' : 'personal';
+    scope.disabled = isShared(book);
     const parent = box.querySelector('[data-inline-parent]');
     if (parent) parent.innerHTML = optionsHtml([{ id: '', name: 'No parent' }, ...categoriesOfKind(formType(form), book).filter((c) => !c.parentId).map((c) => ({ id: c.id, name: `Under ${c.name}` }))], '');
     box.querySelector('[data-inline-name]').focus();
@@ -1650,7 +1667,7 @@
     const id = form.querySelector('[name="id"]');
     const existing = id && state.transactions.find((t) => t.id === id.value);
     const fd = new FormData(form);
-    const book = fd.get('toBookId') === 'common' ? 'common' : String(fd.get('bookId') || '');
+    const book = isShared(fd.get('toBookId')) ? fd.get('toBookId') : String(fd.get('bookId') || '');
     const category = form.querySelector('[name="categoryId"]');
     if (category) category.innerHTML = categoryOptionsHtml(formType(form), category.value, book, existing);
     form.querySelector('[data-labels]').innerHTML = labelInputsHtml(readLabelInputs(fd), book, existing);
@@ -1659,38 +1676,98 @@
   /* ---------- Review queue: one record changes status, never copied ---------- */
   const CORE_KEYS = ['type', 'amount', 'accountId', 'toAccountId', 'categoryId', 'date', 'bookId', 'toBookId'];
   function otherUser() { return state.activeUser === 'u1' ? 'u2' : 'u1'; }
-  function bookName(id) { return id === otherUser() ? `${BOOK_NAMES[id]} (${USER_NAMES[id]})` : BOOK_NAMES[id || 'demo']; }
-  function needsReview(...books) { return books.some((b) => b && b !== state.activeUser); }
-  function toReview() { return state.transactions.filter((t) => t.status === 'pending' && t.createdBy !== state.activeUser); }
-  function sentByMe() { return state.transactions.filter((t) => t.status !== 'active' && t.createdBy === state.activeUser); }
+  function bookName(id) { const b = findBook(id); return b && b.ownerId && b.ownerId !== state.activeUser ? `${b.name} (${userName(b.ownerId)})` : bookTitle(id); }
+  function needsReview(...ids) { return ids.some((id) => id && (findBook(id) || {}).ownerId !== state.activeUser); }
+  function toReview() { return state.transactions.filter((t) => (t.status === 'pending' && t.createdBy !== state.activeUser) || (t.request && t.request.state === 'pending' && t.request.by !== state.activeUser)); }
+  function sentByMe() { return state.transactions.filter((t) => (t.status !== 'active' && t.createdBy === state.activeUser) || (t.request && t.request.by === state.activeUser)); }
 
-  function reviewRow(t, mine) {
+  function reviewCard(t, mine) {
+    const req = t.request;
     const acc = (id) => (findAccount(id) || {}).name || 'Account';
-    const title = t.note || (t.type === 'transfer' ? 'Transfer' : categoryFor(t).name);
-    const detail = t.type === 'transfer'
-      ? `${bookName(t.bookId)} (${acc(t.accountId)}) → ${bookName(t.toBookId || t.bookId)} (${acc(t.toAccountId)})`
-      : `${t.type === 'income' ? 'Income' : 'Expense'} · ${bookName(t.bookId)} · ${categoryFor(t).name} · ${acc(t.accountId)}`;
+    const shown = req && req.values ? req.values : t;
+    const rejected = req ? req.state === 'rejected' : t.status === 'rejected';
+    const badge = rejected ? ['bad', 'Rejected'] : !req ? ['new', 'New entry'] : req.action === 'delete' ? ['bad', 'Delete request'] : ['edit', 'Edit request'];
+    const name = (v) => v.note || (v.type === 'transfer' ? 'Transfer' : categoryFor(v).name);
+    const to = shown.type === 'transfer' ? shown.toBookId || shown.bookId : null;
+    const route = `<span class="route">${esc(bookName(shown.bookId))}${to ? ` → ${esc(bookName(to))}` : ''}</span>`;
+    const meta = [shown.type === 'transfer' ? `${acc(shown.accountId)} → ${acc(shown.toAccountId)}` : `${categoryFor(shown).name}, ${acc(shown.accountId)}`,
+      shortDateLabel(shown.date), mine ? '' : `from ${userName(req ? req.by : t.createdBy)}`].filter(Boolean).join(' · ');
+    let diff = '';
+    if (req && req.values) {
+      const rows = [['Amount', (v) => formatMoney(v.amount)], ['Type', (v) => v.type], ['Category', (v) => (v.type === 'transfer' ? '' : categoryFor(v).name)],
+        ['Account', (v) => acc(v.accountId)], ['To account', (v) => (v.toAccountId ? acc(v.toAccountId) : '')], ['Date', (v) => v.date], ['Book', (v) => bookName(v.bookId)], ['To book', (v) => (v.toBookId ? bookName(v.toBookId) : '')]];
+      diff = `<ul class="diff">${rows.filter(([, get]) => get(t) !== get(req.values)).map(([label, get]) => `<li>${label}: <s>${esc(get(t) || 'none')}</s> → <b>${esc(get(req.values) || 'none')}</b></li>`).join('')}</ul>`;
+    }
     const btn = (action, label, cls) => `<button type="button" class="btn btn-sm ${cls}" data-action="${action}" data-id="${esc(t.id)}">${label}</button>`;
-    const buttons = mine ? btn('drop-tx', t.status === 'rejected' ? 'Remove' : 'Withdraw', 'btn-ghost')
-      : btn('accept-tx', 'Accept', 'btn-primary') + btn('review-edit', 'Edit', 'btn-secondary') + btn('reject-tx', 'Reject', 'btn-ghost');
-    return `<div class="review-row"><div><strong>${esc(title)}</strong> <span class="badge-pill">${t.status === 'rejected' ? 'Rejected' : 'Pending'}</span>
-      <p class="card-sub">${esc(detail)} · ${esc(shortDateLabel(t.date))}${mine ? '' : ` · from ${esc(USER_NAMES[t.createdBy] || 'unknown')}`}</p></div>
-      <strong>${esc(formatMoney(t.amount))}</strong><div class="review-actions">${buttons}</div></div>`;
+    const buttons = mine ? btn('drop-tx', rejected ? 'Remove' : 'Withdraw', 'btn-secondary')
+      : btn('accept-tx', req && req.action === 'delete' ? 'Approve delete' : 'Accept', 'btn-primary') + (req ? '' : btn('review-edit', 'Edit', 'btn-secondary')) + btn('reject-tx', 'Reject', 'btn-ghost');
+    return `<article class="card review-card"><div class="review-top"><span class="status ${badge[0]}">${badge[1]}</span><strong class="review-amount">${shown.type === 'income' ? '+' : shown.type === 'expense' ? '-' : ''}${esc(formatMoney(shown.amount))}</strong></div>
+      <h3>${esc(name(shown))}</h3>${route}<p class="card-sub">${esc(meta)}</p>${diff}<div class="review-actions">${buttons}</div></article>`;
   }
   function renderReviewPage() {
-    const card = (title, list, mine, empty) => `<section class="card settings-card"><div class="card-head"><h2 class="card-title">${title} (${list.length})</h2></div>
-      ${list.map((t) => reviewRow(t, mine)).join('') || `<p class="card-sub">${empty}</p>`}</section>`;
-    return `<div class="page">${card('Waiting for you', toReview(), false, 'Nothing to review.')}${card('Sent by you', sentByMe(), true, 'Nothing waiting on the other person.')}</div>`;
+    const mine = ui.reviewTab === 'out';
+    const lists = { in: toReview(), out: sentByMe() };
+    const tab = (key, label) => `<button type="button" class="chip${(key === 'out') === mine ? ' active' : ''}" data-action="review-tab" data-tab="${key}" aria-pressed="${(key === 'out') === mine}">${label} (${lists[key].length})</button>`;
+    const list = lists[mine ? 'out' : 'in'];
+    return `<div class="page"><div class="review-tabs">${tab('in', 'Needs your approval')}${tab('out', 'Sent by you')}</div>
+      <div class="review-list">${list.map((t) => reviewCard(t, mine)).join('') || `<p class="card review-card card-sub">${mine ? 'Nothing you sent is waiting.' : 'You’re all caught up.'}</p>`}</div></div>`;
   }
   function decide(id, action) {
     const t = toReview().find((x) => x.id === id);
     if (!t) return;
-    t.status = action === 'accept' ? 'active' : 'rejected';
-    t.review = { by: state.activeUser, action, at: new Date().toISOString() };
+    const req = t.request;
+    const stamp = { by: state.activeUser, action, at: new Date().toISOString() };
+    if (!req) Object.assign(t, { status: action === 'accept' ? 'active' : 'rejected', review: stamp });
+    else if (action === 'reject') t.request = { ...req, state: 'rejected' };
+    else if (req.action === 'delete') state.transactions = state.transactions.filter((x) => x !== t);
+    else {
+      const before = {};
+      CORE_KEYS.forEach((k) => { before[k] = t[k]; });
+      Object.assign(t, req.values, { status: 'active', request: null, review: { ...stamp, before } });
+    }
     saveState();
     closeModal(false);
     renderApp();
-    showToast(action === 'accept' ? 'Accepted.' : 'Rejected.');
+    showToast(action === 'accept' ? 'Approved.' : 'Rejected.');
+  }
+
+  /* ---------- People and cashbooks ---------- */
+  function renderBooksCard() {
+    const input = (name, label, value) => fieldHtml(label, `<input class="input" name="${esc(name)}" maxlength="30" value="${esc(value)}">`);
+    return `<section class="card settings-card"><div class="card-head"><div><h2 class="card-title">People and cashbooks</h2><p class="card-sub">Rename without affecting existing entries.</p></div>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="new-book">${icon('plus')} New cashbook</button></div>
+      <form id="names-form" class="form-grid" novalidate>${USER_IDS.map((u, i) => input(`user:${u}`, `User ${i + 1} name`, userName(u))).join('')}
+      ${myBookIds().map((id) => input(`book:${id}`, isShared(id) ? 'Shared cashbook' : 'Private cashbook', bookTitle(id))).join('')}
+      <div><button type="submit" class="btn btn-primary btn-sm">Save names</button></div></form></section>`;
+  }
+  function openBookModal() {
+    openModal(`<div class="modal-backdrop" data-action="close-modal"></div>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">${modalHead('New cashbook')}
+        <form id="book-form" class="modal-body" novalidate><div class="form-grid">
+          ${fieldHtml('Name', '<input class="input" name="name" maxlength="30" data-autofocus autocomplete="off">')}
+          ${fieldHtml('Who can see it', selectHtml('sharing', [{ id: 'private', name: 'Only me' }, { id: 'shared', name: 'Shared with partner' }], 'private'))}
+        </div><div class="modal-actions"><button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Create</button></div></form></div>`);
+  }
+  function handleBookSubmit(form) {
+    const fd = new FormData(form);
+    const name = cleanName(fd.get('name'), '');
+    if (!name) { showToast('Enter a name.', 'error'); focusField(form, 'name'); return; }
+    if (myBookIds().some((id) => bookTitle(id).toLowerCase() === name.toLowerCase())) { showToast('That name already exists.', 'error'); return; }
+    const book = { id: uid('book'), name, ownerId: fd.get('sharing') === 'shared' ? null : state.activeUser };
+    state.books.push(book);
+    state.activeBook = book.id;
+    saveState();
+    closeModal(false);
+    renderApp();
+    showToast('Cashbook created.');
+  }
+  function handleNamesSubmit(form) {
+    const fd = new FormData(form);
+    USER_IDS.forEach((u) => { state.userNames[u] = cleanName(fd.get(`user:${u}`), state.userNames[u]); });
+    myBookIds().forEach((id) => { const b = findBook(id); b.name = cleanName(fd.get(`book:${id}`), b.name); });
+    saveState();
+    renderApp();
+    showToast('Names saved.');
   }
 
   /* ---------- Labels: categories, tags, payment modes, parties, custom fields ---------- */
@@ -1966,7 +2043,7 @@
     return `<div class="page">
       ${head}
       <div class="settings-grid">
-        <div class="settings-column">${profileForm}${renderLabelsCard()}${dataCard}</div>
+        <div class="settings-column">${profileForm}${renderBooksCard()}${renderLabelsCard()}${dataCard}</div>
         <div class="settings-column">${aboutCard}${ledgerCard}</div>
       </div>
     </div>`;
@@ -2063,6 +2140,7 @@
   function openTransactionModal(opts = {}) {
     const existing = opts.id ? state.transactions.find((t) => t.id === opts.id) : null;
     if (opts.id && !existing) { showToast('That transaction could not be found.', 'error'); return; }
+    if (existing && !opts.review && existing.request && existing.request.state === 'pending') { showToast('A change to this entry is waiting for approval.', 'info'); return; }
     if (!state.accounts.length) { showToast('Add an account before logging a transaction.', 'error'); return; }
     const type = existing ? existing.type : (['expense', 'income', 'transfer'].includes(opts.type) ? opts.type : 'expense');
     if (type === 'transfer' && state.accounts.length < 2) { showToast('Add a second account before making a transfer.', 'info'); return; }
@@ -2345,23 +2423,35 @@
       Object.assign(existing, values, { status: 'active', review: { by: state.activeUser, action: 'edit', at: new Date().toISOString(), before } });
       status = 'active';
     } else {
-      // A change to money, account, date or book in a shared entry needs approval again.
+      // A change to money, account, date or book in a shared entry is proposed; the original stays until approved.
       const changed = !existing || CORE_KEYS.some((k) => (existing[k] || null) !== (values[k] || null));
-      if (changed) status = needsReview(bookId, toBookId, existing && existing.bookId, existing && existing.toBookId) ? 'pending' : 'active';
-      const meta = changed && status === 'pending' ? { createdBy: state.activeUser, review: null } : {};
-      if (existing) Object.assign(existing, values, { status }, meta);
-      else state.transactions.push({ id: uid('tx'), createdAt: new Date().toISOString(), createdBy: state.activeUser, ...values, status });
+      const shared = changed && needsReview(bookId, toBookId, existing && existing.bookId, existing && existing.toBookId);
+      if (!existing) {
+        status = shared ? 'pending' : 'active';
+        state.transactions.push({ id: uid('tx'), createdAt: new Date().toISOString(), createdBy: state.activeUser, ...values, status });
+      } else if (shared) {
+        existing.request = { action: 'edit', by: state.activeUser, at: new Date().toISOString(), values, state: 'pending' };
+        status = 'pending';
+      } else {
+        Object.assign(existing, values, changed ? { request: null } : {});
+      }
       if (booksForUser().includes(bookId || 'demo')) state.activeBook = bookId || 'demo';
     }
     saveState();
     closeModal(false);
     renderApp();
-    showToast(status === 'pending' ? `Sent to ${USER_NAMES[otherUser()]} for review.` : existing ? 'Transaction updated.' : 'Transaction added.');
+    showToast(status === 'pending' ? `Sent to ${userName(otherUser())} for review.` : existing ? 'Transaction updated.' : 'Transaction added.');
   }
 
   function deleteTransaction(id) {
     const tx = state.transactions.find((t) => t.id === id);
     if (!tx) return;
+    if (tx.request && tx.request.state === 'pending') { showToast('A change to this entry is waiting for approval.', 'info'); return; }
+    if (needsReview(tx.bookId, tx.toBookId)) {
+      openConfirm({ title: 'Ask to delete this entry?', message: `It stays in the balance until ${userName(otherUser())} approves.`, confirmLabel: 'Send request', iconName: 'trash',
+        onConfirm: () => { tx.request = { action: 'delete', by: state.activeUser, at: new Date().toISOString(), state: 'pending' }; saveState(); closeModal(false); renderApp(); showToast('Delete request sent.'); } });
+      return;
+    }
     const isTransfer = tx.type === 'transfer';
     openConfirm({
       title: isTransfer ? 'Delete this transfer?' : 'Delete this transaction?',
@@ -2495,7 +2585,7 @@
     saveState();
     closeModal(false);
     renderApp();
-    showToast(status === 'pending' ? `Sent to ${USER_NAMES[otherUser()]} for review.` : 'Transfer recorded.');
+    showToast(status === 'pending' ? `Sent to ${userName(otherUser())} for review.` : 'Transfer recorded.');
   }
 
   /* ---------- Settings & data handlers ---------- */
@@ -2701,7 +2791,9 @@
     'accept-tx': (t) => decide(t.dataset.id, 'accept'),
     'reject-tx': (t) => openConfirm({ title: 'Reject this entry?', message: 'It will not count in any balance. The sender can see it was rejected.', confirmLabel: 'Reject', onConfirm: () => decide(t.dataset.id, 'reject') }),
     'review-edit': (t) => openTransactionModal({ id: t.dataset.id, review: true }),
-    'drop-tx': (t) => { if (!sentByMe().some((x) => x.id === t.dataset.id)) return; state.transactions = state.transactions.filter((x) => x.id !== t.dataset.id); saveState(); renderApp(); showToast('Removed.'); },
+    'drop-tx': (t) => { const item = sentByMe().find((x) => x.id === t.dataset.id); if (!item) return; if (item.status === 'active') item.request = null; else state.transactions = state.transactions.filter((x) => x !== item); saveState(); renderApp(); showToast('Removed.'); },
+    'review-tab': (t) => { ui.reviewTab = t.dataset.tab; renderApp(); },
+    'new-book': () => { els.sidebar.classList.remove('open'); openBookModal(); },
     'inline-toggle': (t) => toggleInline(t),
     'inline-add': (t) => addInline(t),
     'label-tab': (t) => { ui.labelTab = t.dataset.kind; renderApp(); },
@@ -2717,7 +2809,9 @@
     'account-form': handleAccountSubmit,
     'transfer-form': handleTransferSubmit,
     'settings-form': handleSettingsSubmit,
-    'label-form': handleLabelSubmit
+    'label-form': handleLabelSubmit,
+    'book-form': handleBookSubmit,
+    'names-form': handleNamesSubmit
   };
 
   function trapFocus(e) {
@@ -2784,7 +2878,7 @@
       if (!(t instanceof HTMLElement)) return;
       if (t.id === 'user-switch' || t.id === 'book-switch') {
         const book = currentBook();
-        if (t.id === 'user-switch') { state.activeUser = t.value; state.activeBook = ['common', 'demo', t.value].includes(book) ? book : t.value; }
+        if (t.id === 'user-switch') { state.activeUser = t.value; ui.reviewTab = 'in'; state.activeBook = booksForUser().includes(book) ? book : t.value; }
         else state.activeBook = t.value;
         saveState();
         renderApp();
