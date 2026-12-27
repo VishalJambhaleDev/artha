@@ -692,6 +692,57 @@
   function monthTransferCount(mk) {
     return visibleTx().reduce((n, tx) => n + (tx.type === 'transfer' && tx.date.startsWith(mk) ? 1 : 0), 0);
   }
+  const PERIODS = [['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year'], ['all', 'All time']];
+  const SORTS = [['new', 'Newest first'], ['old', 'Oldest first'], ['high', 'Highest amount'], ['low', 'Lowest amount']];
+  function shortDay(d) { return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); }
+  function periodRange() {
+    const period = ui.period || 'month';
+    if (period === 'month') return { period, from: `${ui.month}-01`, to: `${ui.month}-31`, label: monthLabel(ui.month) };
+    if (period === 'all') return { period, from: '0000', to: '9999', label: 'All time' };
+    const day = dateFromKey(ui.anchor || todayKey());
+    const y = day.getFullYear();
+    if (period === 'year') return { period, from: `${y}-01-01`, to: `${y}-12-31`, label: String(y) };
+    if (period === 'day') return { period, from: toDateKey(day), to: toDateKey(day), label: `${shortDay(day)} ${y}` };
+    const start = new Date(y, day.getMonth(), day.getDate() - ((day.getDay() + 6) % 7));
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    return { period, from: toDateKey(start), to: toDateKey(end), label: `${shortDay(start)} – ${shortDay(end)} ${end.getFullYear()}` };
+  }
+  function periodTx() {
+    const { from, to } = periodRange();
+    return sortTransactions(visibleTx().filter((tx) => tx.date >= from && tx.date <= to));
+  }
+  function stepPeriod(dir) {
+    const d = dateFromKey(ui.anchor || todayKey());
+    const period = periodRange().period;
+    if (period === 'year') d.setFullYear(d.getFullYear() + dir, 0, 1);
+    else d.setDate(d.getDate() + dir * (period === 'week' ? 7 : 1));
+    ui.anchor = toDateKey(d);
+    renderApp();
+  }
+  function periodNav() {
+    const { period, label } = periodRange();
+    if (period === 'month') return monthNav();
+    if (period === 'all') return '';
+    const btn = (dir, name, chevron) => `<button type="button" class="month-btn" data-action="step-period" data-dir="${dir}" aria-label="${name} ${period}">${icon(chevron)}</button>`;
+    return `<div class="month-nav" role="group" aria-label="Choose ${period}">${btn(-1, 'Previous', 'chevronLeft')}<span class="month-label">${esc(label)}</span>${btn(1, 'Next', 'chevronRight')}</div>`;
+  }
+  // When it was entered: a clock time if entered on its own date, otherwise the day it was added.
+  function entryTime(tx) {
+    const made = new Date(tx.createdAt);
+    if (Number.isNaN(made.getTime())) return '';
+    return toDateKey(made) === tx.date ? made.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : `Added ${shortDay(made)}`;
+  }
+  function dayGroupsHtml(list, wrap) {
+    const byDate = new Map();
+    list.forEach((tx) => { if (!byDate.has(tx.date)) byDate.set(tx.date, []); byDate.get(tx.date).push(tx); });
+    return Array.from(byDate.entries()).map(([date, items]) => {
+      const net = roundMoney(sum(items.filter((t) => t.type === 'income').map((t) => t.amount)) - sum(items.filter((t) => t.type === 'expense').map((t) => t.amount)));
+      const rows = items.map((tx) => txRow(tx, { showDate: false })).join('');
+      return `<section class="tx-group" aria-label="${esc(dayLabel(date))}"><div class="tx-group-head"><span class="tx-date">${esc(dayLabel(date))}</span>
+        ${net !== 0 ? `<span class="tx-day-total">Net ${esc(formatMoney(net, { sign: true }))}</span>` : ''}</div>${wrap ? `<div class="card">${rows}</div>` : `<div class="tx-list">${rows}</div>`}</section>`;
+    }).join('');
+  }
+
   function sortTransactions(list) {
     return list.slice().sort((a, b) => {
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
@@ -819,7 +870,7 @@
 
   function renderShell() {
     const route = ui.route;
-    const userName = (state.profile && state.profile.name) || 'Alex Morgan';
+    const activeName = userName(state.activeUser);
     const themeIcon = resolvedTheme() === 'dark' ? 'sun' : 'moon';
     const themeLabel = resolvedTheme() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
 
@@ -857,7 +908,7 @@
           <a class="icon-btn topbar-report" href="#/reports" aria-label="Open reports" title="Reports">${icon('chart')}</a>
           <button type="button" class="icon-btn" data-action="toggle-theme" aria-label="${themeLabel}" title="${themeLabel}">${icon(themeIcon)}</button>
           <button type="button" class="btn btn-primary btn-add-desktop" data-action="add-tx" data-type="expense">${icon('plus')}<span>Add transaction</span></button>
-          <a class="avatar" href="#/settings" aria-label="Open settings for ${esc(userName)}" title="Settings">${esc(initialsOf(userName))}</a>
+          <a class="avatar" href="#/settings" aria-label="Open settings for ${esc(activeName)}" title="Settings">${esc(initialsOf(activeName))}</a>
         </div>
       </div>`;
 
@@ -897,7 +948,7 @@
   }
 
   function txRow(tx, opts = {}) {
-    const { showTime = true } = opts;
+    const { showDate = true } = opts;
     const acc = findAccount(tx.accountId);
     let iconName, color, title, sub, amount, cls;
     if (tx.type === 'transfer') {
@@ -919,7 +970,7 @@
       <button type="button" class="tx-row" data-action="edit-tx" data-id="${esc(tx.id)}" aria-label="Edit transaction: ${esc(title)}, ${esc(amount)}">
         <span class="tx-icon" style="--cat:${color}">${icon(iconName)}</span>
         <span class="tx-copy"><span class="tx-title">${esc(title)}</span><span class="tx-sub">${esc(sub)}</span></span>
-        <span class="tx-right"><span class="tx-amount ${cls}">${esc(amount)}</span>${showTime ? `<span class="tx-time">${esc(shortDateLabel(tx.date))}</span>` : ''}</span>
+        <span class="tx-right"><span class="tx-amount ${cls}">${esc(amount)}</span><span class="tx-time">${esc([showDate ? shortDateLabel(tx.date) : '', entryTime(tx)].filter(Boolean).join(' · '))}</span></span>
       </button>`;
   }
 
@@ -1028,7 +1079,8 @@
     const total = roundMoney(sum(Object.values(balances)));
     const txs = monthTransactions(mk);
     const isCurrent = mk === currentMonthKey();
-    const name = firstName(state.profile.name);
+    const full = userName(state.activeUser);
+    const name = full === USER_NAMES[state.activeUser] ? full : firstName(full);
     const head = `
       <header class="page-head">
         <div class="page-head-copy">
@@ -1144,11 +1196,11 @@
     if (!txs.length) {
       return `<article class="card card-pad recent-card span-7">${head}${emptyState('receipt', 'No transactions yet', `Add your first expense or income for ${monthName(mk)} and it will show up here.`, `<button type="button" class="btn btn-primary btn-sm" data-action="add-tx" data-type="expense">${icon('plus')} Add transaction</button>`, true)}</article>`;
     }
-    const rows = txs.slice(0, 5).map((tx) => txRow(tx)).join('');
+    const rows = dayGroupsHtml(txs.slice(0, 5), false);
     return `
       <article class="card card-pad recent-card span-7">
         ${head}
-        <div class="tx-list">${rows}</div>
+        ${rows}
         <a class="text-link" href="#/transactions" data-action="view-all-tx">View all transactions ${icon('arrowRight')}</a>
       </article>`;
   }
@@ -1199,9 +1251,11 @@
   }
 
   function renderTransactionsPage() {
-    const mk = ui.month;
-    const all = monthTransactions(mk);
-    const totals = monthTotals(mk);
+    const range = periodRange();
+    const all = periodTx();
+    const total = (type) => roundMoney(sum(all.filter((t) => t.type === type).map((t) => t.amount)));
+    const totals = { income: total('income'), expense: total('expense') };
+    totals.net = roundMoney(totals.income - totals.expense);
     const counts = {
       all: all.length,
       expense: all.filter((t) => t.type === 'expense').length,
@@ -1214,21 +1268,21 @@
     const head = pageHead({
       eyebrow: 'Ledger', eyebrowIcon: 'receipt', title: 'Transactions',
       sub: 'Every expense, income and transfer, gathered into one clear timeline.',
-      actions: monthNav()
+      actions: periodNav()
     });
     const tiles = `
       <div class="tx-summary-grid">
         <div class="summary-tile">
           <span class="tile-icon income">${icon('arrowDownLeft')}</span>
-          <div class="tile-copy"><span class="tile-label">Money in · ${esc(monthName(mk, { short: true }))}</span><span class="tile-value income">${esc(formatMoney(totals.income))}</span></div>
+          <div class="tile-copy"><span class="tile-label">Money in · ${esc(range.label)}</span><span class="tile-value income">${esc(formatMoney(totals.income))}</span></div>
         </div>
         <div class="summary-tile">
           <span class="tile-icon expense">${icon('arrowUpRight')}</span>
-          <div class="tile-copy"><span class="tile-label">Money out · ${esc(monthName(mk, { short: true }))}</span><span class="tile-value expense">${esc(formatMoney(totals.expense))}</span></div>
+          <div class="tile-copy"><span class="tile-label">Money out · ${esc(range.label)}</span><span class="tile-value expense">${esc(formatMoney(totals.expense))}</span></div>
         </div>
         <div class="summary-tile">
           <span class="tile-icon ${netTileCls}">${icon(netIcon)}</span>
-          <div class="tile-copy"><span class="tile-label">Net saved · ${esc(monthName(mk, { short: true }))}</span><span class="tile-value ${netCls}">${esc(formatMoney(totals.net, { sign: true }))}</span></div>
+          <div class="tile-copy"><span class="tile-label">Net saved · ${esc(range.label)}</span><span class="tile-value ${netCls}">${esc(formatMoney(totals.net, { sign: true }))}</span></div>
         </div>
       </div>`;
     const chips = TX_FILTERS.map((f) => `<button type="button" class="chip${ui.txFilter === f.key ? ' active' : ''}" data-action="set-tx-filter" data-filter="${f.key}" aria-pressed="${ui.txFilter === f.key}">${f.label}${f.key !== 'all' || true ? `<span class="count">${counts[f.key]}</span>` : ''}</button>`).join('');
@@ -1241,40 +1295,31 @@
           <button type="button" class="search-clear${ui.txSearch ? '' : ' hidden'}" data-action="clear-tx-search" aria-label="Clear search" title="Clear search">${icon('x')}</button>
         </div>
       </div>`;
-    return `<div class="page">${head}${tiles}${toolbar}<div id="tx-results">${renderTxResults()}</div></div>`;
+    const pickHtml = (id, label, items, value) => `<label class="field"><span class="field-label">${label}</span><span class="select-wrap"><select class="select" id="${id}">${optionsHtml(items.map(([k, name]) => ({ id: k, name })), value)}</select>${icon('chevronDown')}</span></label>`;
+    const controls = `<div class="period-bar">${pickHtml('tx-period', 'Period', PERIODS, range.period)}${pickHtml('tx-sort', 'Sort by', SORTS, ui.sort || 'new')}</div>`;
+    return `<div class="page">${head}${controls}${tiles}${toolbar}<div id="tx-results">${renderTxResults()}</div></div>`;
   }
 
   function renderTxResults() {
-    const mk = ui.month;
-    const all = monthTransactions(mk);
+    const { label } = periodRange();
+    const all = periodTx();
     if (!all.length) {
-      return `<div class="card">${emptyState('receipt', `No transactions in ${monthName(mk)}`, 'Your ledger is quiet for this month. Add an expense, log some income, or move money between accounts.', `<button type="button" class="btn btn-primary" data-action="add-tx" data-type="expense">${icon('plus')} Add transaction</button>`)}</div>`;
+      return `<div class="card">${emptyState('receipt', `No transactions in ${esc(label)}`, 'Your ledger is quiet for this period. Add an expense, log some income, or move money between accounts.', `<button type="button" class="btn btn-primary" data-action="add-tx" data-type="expense">${icon('plus')} Add transaction</button>`)}</div>`;
     }
     const list = getFilteredTransactions(all);
     if (!list.length) {
       return `<div class="card">${emptyState('search', 'No matching transactions', 'Try a different keyword or clear your filters to see everything again.', `<button type="button" class="btn btn-secondary btn-sm" data-action="clear-tx-filters">Clear filters</button>`)}</div>`;
     }
-    const byDate = new Map();
-    list.forEach((tx) => {
-      if (!byDate.has(tx.date)) byDate.set(tx.date, []);
-      byDate.get(tx.date).push(tx);
-    });
-    const groups = Array.from(byDate.entries()).map(([date, items]) => {
-      const dayNet = roundMoney(sum(items.filter((t) => t.type === 'income').map((t) => t.amount)) - sum(items.filter((t) => t.type === 'expense').map((t) => t.amount)));
-      return `
-        <section class="tx-group" aria-label="${esc(dayLabel(date))}">
-          <div class="tx-group-head">
-            <span class="tx-date">${esc(dayLabel(date))}</span>
-            ${dayNet !== 0 ? `<span class="tx-day-total">Net ${esc(formatMoney(dayNet, { sign: true }))}</span>` : ''}
-          </div>
-          <div class="card">${items.map((tx) => txRow(tx, { showTime: false })).join('')}</div>
-        </section>`;
-    }).join('');
+    const sort = ui.sort || 'new';
+    let groups;
+    if (sort === 'high' || sort === 'low') {
+      const ordered = list.slice().sort((x, y) => (sort === 'high' ? y.amount - x.amount : x.amount - y.amount));
+      groups = `<div class="card">${ordered.map((tx) => txRow(tx)).join('')}</div>`;
+    } else groups = dayGroupsHtml(sort === 'old' ? list.slice().reverse() : list, true);
     const isFiltered = ui.txFilter !== 'all' || ui.txSearch.trim() !== '';
     const meta = `
       <div class="tx-meta">
-        <span><strong>${list.length}</strong> ${list.length === 1 ? 'transaction' : 'transactions'}${isFiltered ? '' : ` in ${esc(monthLabel(mk))}`}</span>
-        <span class="tx-sort">Newest first</span>
+        <span><strong>${list.length}</strong> ${list.length === 1 ? 'transaction' : 'transactions'}${isFiltered ? '' : ` · ${esc(label)}`}</span>
       </div>`;
     return meta + groups;
   }
@@ -1589,7 +1634,7 @@
   function sideBooksHtml() {
     const books = booksForUser().map((id) => `<button type="button" class="nav-item side-book${id === currentBook() ? ' active' : ''}" data-action="set-book" data-book="${id}" aria-pressed="${id === currentBook()}">${icon('wallet')}<span>${esc(bookTitle(id))}</span></button>`).join('');
     const users = optionsHtml(USER_IDS.map((id) => ({ id, name: userName(id) })), state.activeUser);
-    return `<select class="input side-user" id="user-switch" aria-label="Person">${users}</select><p class="side-label">Books</p><nav class="side-nav" aria-label="Books">${books}</nav><button type="button" class="btn btn-ghost btn-sm" data-action="new-book">${icon('plus')} New cashbook</button>`;
+    return `<p class="side-label">Person</p><select class="input side-user" id="user-switch" aria-label="Person">${users}</select><p class="side-label">Books</p><nav class="side-nav" aria-label="Books">${books}<button type="button" class="nav-item side-book" data-action="new-book">${icon('plus')}<span>New cashbook</span></button></nav>`;
   }
   // The book an entry form starts on: the entry's own, else the one on screen.
   function formBook(tx) {
@@ -1709,8 +1754,9 @@
     const lists = { in: toReview(), out: sentByMe() };
     const tab = (key, label) => `<button type="button" class="chip${(key === 'out') === mine ? ' active' : ''}" data-action="review-tab" data-tab="${key}" aria-pressed="${(key === 'out') === mine}">${label} (${lists[key].length})</button>`;
     const list = lists[mine ? 'out' : 'in'];
-    return `<div class="page"><div class="review-tabs">${tab('in', 'Needs your approval')}${tab('out', 'Sent by you')}</div>
-      <div class="review-list">${list.map((t) => reviewCard(t, mine)).join('') || `<p class="card review-card card-sub">${mine ? 'Nothing you sent is waiting.' : 'You’re all caught up.'}</p>`}</div></div>`;
+    const head = pageHead({ eyebrow: 'Shared entries', eyebrowIcon: 'receipt', title: 'Review', sub: 'Approve what your partner sent, and follow what you sent.', actions: '' });
+    return `<div class="page"><div class="review-page">${head}<div class="review-tabs">${tab('in', 'Needs your approval')}${tab('out', 'Sent by you')}</div>
+      <div class="review-list">${list.map((t) => reviewCard(t, mine)).join('') || `<p class="card review-card card-sub">${mine ? 'Nothing you sent is waiting.' : 'You’re all caught up.'}</p>`}</div></div></div>`;
   }
   function decide(id, action) {
     const t = toReview().find((x) => x.id === id);
@@ -1932,7 +1978,7 @@
 
   /* ---------- Settings page ---------- */
   function renderSettingsPage() {
-    const name = (state.profile && state.profile.name) || 'Alex Morgan';
+    const name = userName(state.activeUser);
     const currency = state.currency || 'USD';
     const theme = (state.settings && state.settings.theme) || 'light';
     const themeOption = (value, label, icn) => `<label class="theme-option"><input type="radio" name="theme" value="${value}"${theme === value ? ' checked' : ''}><span class="theme-card">${icon(icn)}<span>${label}</span></span></label>`;
@@ -2594,7 +2640,7 @@
     const name = String(fd.get('name') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
     const currency = String(fd.get('currency') || 'USD');
     const theme = String(fd.get('theme') || 'light');
-    state.profile.name = name || 'Alex Morgan';
+    state.userNames[state.activeUser] = cleanName(name, state.userNames[state.activeUser]);
     state.currency = CURRENCY_CODES.has(currency) ? currency : 'USD';
     state.settings.theme = THEMES.includes(theme) ? theme : 'light';
     saveState();
@@ -2792,6 +2838,8 @@
     'reject-tx': (t) => openConfirm({ title: 'Reject this entry?', message: 'It will not count in any balance. The sender can see it was rejected.', confirmLabel: 'Reject', onConfirm: () => decide(t.dataset.id, 'reject') }),
     'review-edit': (t) => openTransactionModal({ id: t.dataset.id, review: true }),
     'drop-tx': (t) => { const item = sentByMe().find((x) => x.id === t.dataset.id); if (!item) return; if (item.status === 'active') item.request = null; else state.transactions = state.transactions.filter((x) => x !== item); saveState(); renderApp(); showToast('Removed.'); },
+    'view-all-tx': () => { ui.period = 'month'; location.hash = '#/transactions'; },
+    'step-period': (t) => stepPeriod(Number(t.dataset.dir)),
     'review-tab': (t) => { ui.reviewTab = t.dataset.tab; renderApp(); },
     'new-book': () => { els.sidebar.classList.remove('open'); openBookModal(); },
     'inline-toggle': (t) => toggleInline(t),
@@ -2876,7 +2924,14 @@
     document.addEventListener('change', (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
-      if (t.id === 'user-switch' || t.id === 'book-switch') {
+      if (t.id === 'tx-period') {
+        ui.period = t.value;
+        ui.anchor = ui.month === currentMonthKey() ? todayKey() : `${ui.month}-01`;
+        renderApp();
+      } else if (t.id === 'tx-sort') {
+        ui.sort = t.value;
+        updateTxResults();
+      } else if (t.id === 'user-switch' || t.id === 'book-switch') {
         const book = currentBook();
         if (t.id === 'user-switch') { state.activeUser = t.value; ui.reviewTab = 'in'; state.activeBook = booksForUser().includes(book) ? book : t.value; }
         else state.activeBook = t.value;
