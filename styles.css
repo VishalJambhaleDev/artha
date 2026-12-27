@@ -1193,3 +1193,29 @@ input[type="date"].input { padding-right: 10px; }
     scroll-behavior: auto !important;
   }
 }
+
+/* Books drawer, review queue, compact entry form */
+.menu-btn { display: none; position: relative; font-size: 1.15rem; }
+.menu-btn b { position: absolute; top: -5px; right: -5px; min-width: 18px; border-radius: 9px; background: #c2410c; color: #fff; font-size: 0.68rem; line-height: 18px; }
+.side-book { width: 100%; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.side-book:not(.active) { background: none; }
+.side-user { width: auto; align-self: flex-start; margin-top: 8px; padding: 4px 8px; font-size: 0.78rem; }
+.view-chip { font-size: 0.76rem; color: var(--muted); margin-bottom: -4px; }
+.view-chip a { font-weight: 700; color: var(--accent-text); }
+.review-row { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.review-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.badge-pill { font-size: 0.68rem; padding: 1px 8px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); }
+#tx-form, #transfer-form { padding-bottom: 0; }
+#tx-form .form-grid, #transfer-form .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
+#tx-form .form-grid > .wide, .form-grid > .more { grid-column: 1 / -1; }
+#tx-form .amount-field, #transfer-form .amount-field { padding-top: 8px; padding-bottom: 8px; margin-bottom: 10px; }
+#tx-form [data-action="inline-toggle"], #transfer-form [data-action="inline-toggle"] { min-height: 0; padding: 2px 0; }
+.more summary { cursor: pointer; font-size: 0.8rem; font-weight: 700; padding: 6px 0; }
+#tx-form .modal-actions, #transfer-form .modal-actions { position: sticky; bottom: 0; background: var(--surface); margin-top: 8px; padding: 12px 0 14px; }
+@media (max-width: 1199px) {
+  .menu-btn { display: inline-grid; }
+  .sidebar.open { display: flex; z-index: 90; box-shadow: 0 0 0 100vmax rgba(6, 20, 15, 0.5); }
+}
+#tx-form .amount-field, #transfer-form .amount-field { height: 56px; }
+#tx-form .type-toggle { margin-bottom: 10px; }
+.modal:has(#tx-form, #transfer-form) .modal-head p { display: none; }
